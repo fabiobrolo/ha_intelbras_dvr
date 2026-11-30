@@ -6,7 +6,7 @@ from enum import StrEnum
 from homeassistant.const import Platform
 
 DOMAIN = "ha_intelbras_dvr"
-INTEGRATION_VERSION = "0.9.2"
+INTEGRATION_VERSION = "0.9.3"
 
 # ---------------------------------------------------------------------------
 # Configuration keys
@@ -63,6 +63,10 @@ RECORD_MODE_OFF = 2       # off / stopped
 # ---------------------------------------------------------------------------
 
 CONFIG_MANAGER_CGI = "/cgi-bin/configManager.cgi"
+CONFIG_EXPORT_BACKUP_CGI = "/cgi-bin/configFileExport.backup"
+CONFIG_BACKUP_CGI = "/cgi-bin/Config.backup"
+RPC2_LOGIN_PATH = "/RPC2_Login"
+RPC2_PATH = "/RPC2"
 SPLIT_CGI = "/cgi-bin/split.cgi"
 ENCODE_CGI = "/cgi-bin/encode.cgi"
 DEV_VIDEO_INPUT_CGI = "/cgi-bin/devVideoInput.cgi"

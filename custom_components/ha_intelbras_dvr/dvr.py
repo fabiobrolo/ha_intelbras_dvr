@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -19,6 +20,8 @@ from .const import (
     CGI_REQUEST_PACING,
     CLOUD_UPGRADER_CHECK_API,
     CLOUD_UPGRADER_EXEC_API,
+    CONFIG_BACKUP_CGI,
+    CONFIG_EXPORT_BACKUP_CGI,
     CONFIG_MANAGER_CGI,
     DEFAULT_ACUTANCE,
     DEFAULT_BRIGHTNESS,
@@ -40,6 +43,8 @@ from .const import (
     NET_APP_CGI,
     PTZ_CGI,
     RECORD_MODE_SCHEDULE,
+    RPC2_LOGIN_PATH,
+    RPC2_PATH,
     RTSP_LIVE_PATH,
     RTSP_PLAYBACK_PATH,
     SNAPSHOT_CGI,
@@ -2343,6 +2348,198 @@ class IntelbrasClient:
             timeout=10.0,
         )
         return resp.status_code == 200 and "ok" in resp.text.lower()
+
+    async def _export_config_backup_rpc2(self, timeout: float) -> bytes | None:
+        """Download the native restorable .backup archive using an ephemeral RPC2 session."""
+        remaining = self.auth_lockout_remaining
+        if remaining > 0:
+            raise DVRAuthError(
+                f"Temporary lockout active for {remaining:.0f}s "
+                "due to previous authentication failure."
+            )
+
+        async with self._request_lock:
+            remaining = self.auth_lockout_remaining
+            if remaining > 0:
+                raise DVRAuthError(
+                    f"Temporary lockout active for {remaining:.0f}s "
+                    "due to previous authentication failure."
+                )
+
+            if CGI_REQUEST_PACING > 0 and self._last_request_ts > 0:
+                elapsed = time.monotonic() - self._last_request_ts
+                if elapsed < CGI_REQUEST_PACING:
+                    await asyncio.sleep(CGI_REQUEST_PACING - elapsed)
+
+            session: str | None = None
+            logged_in = False
+            rpc_timeout = httpx.Timeout(timeout, connect=8.0)
+
+            async with httpx.AsyncClient(verify=False, timeout=rpc_timeout) as rpc_client:
+                try:
+                    # Step 1: request RPC2 login challenge
+                    r1 = await rpc_client.post(
+                        f"{self.base_url}{RPC2_LOGIN_PATH}",
+                        json={
+                            "method": "global.login",
+                            "params": {
+                                "userName": self.username,
+                                "password": "",
+                                "clientType": "Web3.0",
+                                "loginType": "Direct",
+                            },
+                            "id": 1,
+                        },
+                    )
+                    self._last_request_ts = time.monotonic()
+                    if r1.status_code != 200:
+                        return None
+                    try:
+                        j1 = r1.json()
+                    except ValueError:
+                        return None
+
+                    session = j1.get("session")
+                    params = j1.get("params") or {}
+                    realm = params.get("realm")
+                    random_nonce = params.get("random")
+                    if not session or not realm or not random_nonce:
+                        return None
+
+                    h1 = hashlib.md5(
+                        f"{self.username}:{realm}:{self.password}".encode()
+                    ).hexdigest().upper()
+                    h2 = hashlib.md5(
+                        f"{self.username}:{random_nonce}:{h1}".encode()
+                    ).hexdigest().upper()
+
+                    await asyncio.sleep(CGI_REQUEST_PACING)
+
+                    # Step 2: submit challenge response
+                    r2 = await rpc_client.post(
+                        f"{self.base_url}{RPC2_LOGIN_PATH}",
+                        json={
+                            "method": "global.login",
+                            "params": {
+                                "userName": self.username,
+                                "password": h2,
+                                "clientType": "Web3.0",
+                                "loginType": "Direct",
+                                "authorityType": "Default",
+                            },
+                            "id": 2,
+                            "session": session,
+                        },
+                    )
+                    self._last_request_ts = time.monotonic()
+                    if r2.status_code != 200:
+                        return None
+                    try:
+                        j2 = r2.json()
+                    except ValueError:
+                        return None
+
+                    if not j2.get("result"):
+                        err = j2.get("error") or {}
+                        err_msg = str(err.get("message") or "")
+                        err_code = err.get("code")
+                        # Avoid falling through and hammering the DVR on invalid credentials or lockout
+                        if err_code in (268632079, 268632081, 268632085) or any(
+                            tok in err_msg.lower()
+                            for tok in ("password", "user", "lock", "auth")
+                        ):
+                            self._record_auth_failure()
+                            raise DVRAuthError(
+                                f"RPC2 authentication failed ({err_code}): {err_msg}"
+                            )
+                        _LOGGER.debug(
+                            "RPC2 login for config backup rejected (%s): %s",
+                            err_code,
+                            err_msg,
+                        )
+                        return None
+
+                    logged_in = True
+                    self.reset_auth_backoff()
+                    await asyncio.sleep(CGI_REQUEST_PACING)
+
+                    # Step 3: download native encrypted .backup archive
+                    r3 = await rpc_client.get(
+                        f"{self.base_url}{CONFIG_EXPORT_BACKUP_CGI}",
+                        params={"action": "All"},
+                        cookies={"DhWebClientSessionID": str(session)},
+                    )
+                    self._last_request_ts = time.monotonic()
+                    if (
+                        r3.status_code == 200
+                        and r3.content
+                        and not r3.content.lstrip().startswith(b'{"error"')
+                    ):
+                        return r3.content
+                    _LOGGER.debug(
+                        "configFileExport.backup returned status=%d len=%d",
+                        r3.status_code,
+                        len(r3.content),
+                    )
+                    return None
+                except httpx.ConnectError as exc:
+                    raise DVRConnectionError(
+                        f"Cannot connect to DVR at {self.base_url}"
+                    ) from exc
+                except httpx.TimeoutException as exc:
+                    raise DVRConnectionError(
+                        f"Timeout exporting backup from DVR at {self.base_url}"
+                    ) from exc
+                except httpx.HTTPError as exc:
+                    raise DVRConnectionError(
+                        f"HTTP error exporting backup from DVR at {self.base_url}: {exc}"
+                    ) from exc
+                finally:
+                    if logged_in and session:
+                        try:
+                            await rpc_client.post(
+                                f"{self.base_url}{RPC2_PATH}",
+                                json={
+                                    "method": "global.logout",
+                                    "params": None,
+                                    "id": 3,
+                                    "session": session,
+                                },
+                                timeout=5.0,
+                            )
+                            self._last_request_ts = time.monotonic()
+                        except Exception:  # noqa: BLE001
+                            pass
+
+    async def export_config_backup(self, timeout: float = 30.0) -> tuple[bytes, str]:
+        """Download a full DVR configuration backup.
+
+        Prefers the native restorable ``configFileExport.backup`` archive via an
+        ephemeral RPC2 session and automatically falls back to the Digest-authenticated
+        ``Config.backup`` endpoint for older firmwares.
+
+        Returns ``(content_bytes, format_name)`` where ``format_name`` is ``"backup"``
+        for native binary/encrypted ``.backup`` files or ``"json"`` for plain JSON dumps.
+        """
+        content = await self._export_config_backup_rpc2(timeout=timeout)
+        if content is None:
+            resp = await self._get(
+                CONFIG_BACKUP_CGI,
+                params={"action": "All"},
+                timeout=timeout,
+            )
+            if (
+                resp.status_code != 200
+                or not resp.content
+                or resp.content.lstrip().startswith(b"Error")
+            ):
+                raise DVRError(
+                    f"Config backup failed with HTTP {resp.status_code}"
+                )
+            content = resp.content
+
+        backup_format = "json" if content.lstrip().startswith(b"{") else "backup"
+        return content, backup_format
 
     async def get_motion_detect_config(self) -> dict[int, dict[str, Any]]:
         """Fetch per-channel MotionDetect configuration from the DVR."""

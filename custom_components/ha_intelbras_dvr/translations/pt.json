@@ -549,6 +549,18 @@
     },
     "set_config_failed": {
       "message": "Falha ao gravar os parâmetros de configuração no DVR."
+    },
+    "backup_directory_invalid": {
+      "message": "Diretório de backup inválido: {directory}."
+    },
+    "backup_path_not_allowed": {
+      "message": "O diretório {directory} não é permitido. Adicione-o em allowlist_external_dirs no configuration.yaml ou use uma pasta permitida como /media."
+    },
+    "backup_config_failed": {
+      "message": "Falha ao baixar o backup de configuração do DVR: {error}."
+    },
+    "backup_write_failed": {
+      "message": "Falha ao salvar o backup de configuração em {path}: {error}."
     }
   },
   "issues": {
@@ -785,6 +797,20 @@
         "params": {
           "name": "Parâmetros",
           "description": "Mapa chave/valor de parâmetros configManager para gravação (sem o prefixo 'table.')."
+        }
+      }
+    },
+    "backup_config": {
+      "name": "Fazer backup da configuração do DVR",
+      "description": "Baixa o arquivo de backup de configuração do DVR (.backup) e salva na pasta especificada.",
+      "fields": {
+        "entry_id": {
+          "name": "ID da Entrada",
+          "description": "ID da entrada de configuração do DVR (opcional se houver apenas um DVR configurado)."
+        },
+        "directory": {
+          "name": "Pasta de Destino",
+          "description": "Caminho da pasta no Home Assistant onde o arquivo de backup será salvo (deve estar em allowlist_external_dirs, ex.: /media/dvr_backups)."
         }
       }
     }

@@ -4,9 +4,10 @@
   <img src="https://raw.githubusercontent.com/fabiobrolo/ha_intelbras_dvr/main/custom_components/ha_intelbras_dvr/brand/logo.png" alt="Intelbras DVR" width="300"/>
 </p>
 
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/default)
+[![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://github.com/hacs/default)
 [![Home Assistant](https://img.shields.io/badge/home--assistant-2024.4%2B-brightgreen.svg)](https://www.home-assistant.io)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/fabiobrolo)
 
 [🇺🇸 English](README.md) | [🇧🇷 Português](README.pt-BR.md)
 
@@ -212,13 +213,21 @@ Antes de adicionar a integração, é **fortemente recomendado** criar uma conta
 ## 📦 Instalação
 
 ### Via HACS (Recomendado)
+
+[![Abrir no HACS do seu Home Assistant.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=fabiobrolo&repository=ha_intelbras_dvr&category=integration)
+
 1. Certifique-se de ter o [HACS](https://hacs.xyz/) instalado.
-2. Abra o **HACS** no Home Assistant.
-3. Clique nos três pontos no canto superior direito e escolha **Repositórios personalizados**.
-4. Insira a URL: `https://github.com/fabiobrolo/ha_intelbras_dvr`
-5. Selecione a categoria: **Integração**.
-6. Clique em **Adicionar**, localize **Intelbras DVR** na listagem e clique em **Baixar**.
-7. Reinicie o Home Assistant.
+2. Abra o **HACS** no Home Assistant e pesquise por **Intelbras DVR** (`fabiobrolo/ha_intelbras_dvr`).
+3. Clique em **Baixar**.
+4. Reinicie o Home Assistant.
+
+#### Alternativa: Repositório Personalizado no HACS
+Caso a integração ainda não apareça no cache de busca do seu HACS:
+1. Abra o **HACS** no Home Assistant.
+2. Clique nos três pontos no canto superior direito e escolha **Repositórios personalizados**.
+3. Insira a URL: `https://github.com/fabiobrolo/ha_intelbras_dvr`
+4. Selecione a categoria **Integração** e clique em **Adicionar**.
+5. Localize **Intelbras DVR** na listagem, clique em **Baixar** e reinicie o Home Assistant.
 
 ### Instalação Manual
 1. Copie o diretório `custom_components/ha_intelbras_dvr/` para a sua pasta `/config/custom_components/`.
@@ -254,6 +263,7 @@ Antes de adicionar a integração, é **fortemente recomendado** criar uma conta
 | `ha_intelbras_dvr.get_logs` | Consulta registros estruturados de auditoria e eventos do sistema (somente admin; inclui `detail_fields`) | `count` (`1`–`100`), `log_type`, `start_time`, `end_time` |
 | `ha_intelbras_dvr.get_config` | Lê qualquer tabela `configManager` do DVR pelo nome (somente admin; retorna dados de resposta) | `name` (ex.: `MotionDetect`, `Encode`, `NTP`) |
 | `ha_intelbras_dvr.set_config` | Grava diretamente um ou mais parâmetros `configManager` no DVR (somente admin) | `params` (mapa chave/valor; strings vazias limpam campos automaticamente) |
+| `ha_intelbras_dvr.backup_config` | Baixa o arquivo de backup de configuração do DVR (`.backup` via RPC2, com fallback em JSON) para uma pasta de destino (somente admin; resposta opcional com `path`, `filename`, `size`, `format`) | `directory` (deve estar em `allowlist_external_dirs`, ex.: `/media/dvr_backups`), `entry_id` (opcional) |
 | `ha_intelbras_dvr.reboot` | Reinicializa o hardware do DVR | `entry_id` (opcional) |
 
 > 💾 **Nota sobre Uso de Disco (`100%`):** DVRs Intelbras/Dahua pré-alocam 100% do espaço do HD na formatação para gravação circular. Exibir `100,0%` em `sensor.*_uso_de_disco` é normal — consulte os atributos `healthy` e `preallocated_disk` nos sensores de Status do HD e Uso de Disco para verificar a saúde real do disco.
@@ -296,6 +306,12 @@ timeline:
 ## 👨‍💻 Autor e Mantenedor
 
 * **Fábio Brolo** ([@fabiobrolo](https://github.com/fabiobrolo))
+
+## ☕ Apoie o Projeto
+
+Se esta integração é útil para você, considere apoiar o desenvolvimento:
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/fabiobrolo)
 
 ## 📄 Licença
 

@@ -4,6 +4,10 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import logging
+import os
+from pathlib import Path
+import re
+import tempfile
 import time
 from typing import Any
 
@@ -29,6 +33,7 @@ from homeassistant.helpers import (
     translation,
 )
 from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_CHANNELS,
@@ -227,6 +232,47 @@ SET_CONFIG_SCHEMA = vol.Schema(
     },
     extra=vol.REMOVE_EXTRA,
 )
+
+BACKUP_CONFIG_SCHEMA = vol.Schema(
+    {
+        _ENTRY_ID_FIELD: cv.string,
+        vol.Required("directory"): cv.string,
+    },
+    extra=vol.REMOVE_EXTRA,
+)
+
+_FILENAME_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _resolve_backup_dir(raw_path: Path) -> tuple[Path, bool]:
+    """Resolve target directory path and flag if an existing non-directory file occupies it."""
+    resolved = raw_path.expanduser().resolve()
+    return resolved, resolved.exists() and not resolved.is_dir()
+
+
+def _write_backup_file(target_dir: Path, filename: str, content: bytes) -> Path:
+    """Ensure target_dir exists and atomically write the backup file inside it."""
+    target_dir.mkdir(parents=True, exist_ok=True)
+    resolved_dir = target_dir.resolve()
+    dest_path = (resolved_dir / filename).resolve()
+    if dest_path.parent != resolved_dir:
+        raise OSError("Target file resolves outside the target directory")
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".dvr_backup_",
+        suffix=".tmp",
+        dir=resolved_dir,
+    )
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+        os.replace(tmp_name, dest_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return dest_path
 
 
 # ---------------------------------------------------------------------------
@@ -495,6 +541,85 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
                 translation_key="set_config_failed",
             )
 
+    async def handle_backup_config(call: ServiceCall) -> ServiceResponse:
+        """Download a configuration backup from the DVR and save it into the given directory."""
+        data = _runtime(call)
+        raw_dir = str(call.data["directory"]).strip()
+        if not raw_dir:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="backup_directory_invalid",
+                translation_placeholders={"directory": raw_dir},
+            )
+
+        candidate = Path(raw_dir)
+        if not candidate.is_absolute():
+            candidate = Path(hass.config.path(raw_dir))
+
+        target_dir, is_non_dir_file = await hass.async_add_executor_job(
+            _resolve_backup_dir, candidate
+        )
+        if not hass.config.is_allowed_path(str(target_dir)):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="backup_path_not_allowed",
+                translation_placeholders={"directory": str(target_dir)},
+            )
+        if is_non_dir_file:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="backup_directory_invalid",
+                translation_placeholders={"directory": str(target_dir)},
+            )
+
+        try:
+            content, backup_format = await data.client.export_config_backup()
+        except DVRError as exc:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="backup_config_failed",
+                translation_placeholders={"error": str(exc)},
+            ) from exc
+
+        sys_info = (data.coordinator.data or {}).get("system_info") or {}
+        raw_prefix = (
+            sys_info.get("updateSerial")
+            or sys_info.get("deviceType")
+            or data.client.host
+            or "dvr"
+        )
+        safe_prefix = _FILENAME_SAFE_RE.sub("_", str(raw_prefix)).strip("._-") or "dvr"
+        timestamp = dt_util.now().strftime("%Y%m%d_%H%M%S")
+        ext = "backup" if backup_format == "backup" else "json"
+        filename = f"{safe_prefix}_backup_{timestamp}.{ext}"
+
+        try:
+            saved_path = await hass.async_add_executor_job(
+                _write_backup_file, target_dir, filename, content
+            )
+        except OSError as exc:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="backup_write_failed",
+                translation_placeholders={
+                    "path": str(target_dir / filename),
+                    "error": str(exc),
+                },
+            ) from exc
+
+        _LOGGER.info(
+            "Saved DVR configuration backup to %s (%d bytes, format=%s)",
+            saved_path,
+            len(content),
+            backup_format,
+        )
+        return {
+            "path": str(saved_path),
+            "filename": filename,
+            "size": len(content),
+            "format": backup_format,
+        }
+
     for name, handler, schema in [
         ("set_video_color", handle_set_video_color, SET_VIDEO_COLOR_SCHEMA),
         ("set_monitor_split", handle_set_monitor_split, SET_MONITOR_SPLIT_SCHEMA),
@@ -529,6 +654,14 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
         handle_get_config,
         schema=GET_CONFIG_SCHEMA,
         supports_response=SupportsResponse.ONLY,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "backup_config",
+        handle_backup_config,
+        schema=BACKUP_CONFIG_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
     )
 
     try:

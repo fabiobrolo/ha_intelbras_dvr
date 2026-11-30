@@ -4,9 +4,10 @@
   <img src="https://raw.githubusercontent.com/fabiobrolo/ha_intelbras_dvr/main/custom_components/ha_intelbras_dvr/brand/logo.png" alt="Intelbras DVR" width="300"/>
 </p>
 
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/default)
+[![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://github.com/hacs/default)
 [![Home Assistant](https://img.shields.io/badge/home--assistant-2024.4%2B-brightgreen.svg)](https://www.home-assistant.io)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/fabiobrolo)
 
 [🇺🇸 English](README.md) | [🇧🇷 Português](README.pt-BR.md)
 
@@ -212,13 +213,21 @@ Before adding the integration, it is **strongly recommended** to create a dedica
 ## 📦 Installation
 
 ### Via HACS (Recommended)
+
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=fabiobrolo&repository=ha_intelbras_dvr&category=integration)
+
 1. Ensure [HACS](https://hacs.xyz/) is installed.
-2. Open **HACS** in Home Assistant.
-3. Click the three dots in the top right corner and choose **Custom repositories**.
-4. Enter URL: `https://github.com/fabiobrolo/ha_intelbras_dvr`
-5. Select category: **Integration**.
-6. Click **Add**, find **Intelbras DVR** in the list, and click **Download**.
-7. Restart Home Assistant.
+2. Open **HACS** in Home Assistant and search for **Intelbras DVR** (`fabiobrolo/ha_intelbras_dvr`).
+3. Click **Download**.
+4. Restart Home Assistant.
+
+#### Fallback: Custom Repository in HACS
+If the integration does not yet appear in your local HACS search cache:
+1. Open **HACS** in Home Assistant.
+2. Click the three dots in the top right corner and choose **Custom repositories**.
+3. Enter URL: `https://github.com/fabiobrolo/ha_intelbras_dvr`
+4. Select category: **Integration** and click **Add**.
+5. Find **Intelbras DVR** in the list, click **Download**, and restart Home Assistant.
 
 ### Manual Installation
 1. Copy the `custom_components/ha_intelbras_dvr/` directory into your `/config/custom_components/` folder.
@@ -254,6 +263,7 @@ Before adding the integration, it is **strongly recommended** to create a dedica
 | `ha_intelbras_dvr.get_logs` | Query structured audit and system event logs (admin-only; includes parsed `detail_fields`) | `count` (`1`–`100`), `log_type`, `start_time`, `end_time` |
 | `ha_intelbras_dvr.get_config` | Read any DVR `configManager` table by name (admin-only; returns response data) | `name` (e.g. `MotionDetect`, `Encode`, `NTP`) |
 | `ha_intelbras_dvr.set_config` | Write one or more DVR `configManager` parameters directly (admin-only) | `params` (key/value map; empty strings automatically clear fields) |
+| `ha_intelbras_dvr.backup_config` | Download the DVR configuration backup file (`.backup` via RPC2, with JSON fallback) into a target folder (admin-only; optional response with `path`, `filename`, `size`, `format`) | `directory` (must be inside `allowlist_external_dirs`, e.g. `/media/dvr_backups`), `entry_id` (optional) |
 | `ha_intelbras_dvr.reboot` | Reboot the DVR hardware | `entry_id` (optional) |
 
 > 💾 **Note on Disk Usage (`100%`):** Intelbras/Dahua DVRs pre-allocate 100% of disk space on format for circular recording. Seeing `100.0%` on `sensor.*_disk_usage` is normal — check the `healthy` and `preallocated_disk` attributes on the Storage Status and Disk Usage sensors to verify drive health.
@@ -296,6 +306,12 @@ timeline:
 ## 👨‍💻 Author & Maintainer
 
 * **Fábio Brolo** ([@fabiobrolo](https://github.com/fabiobrolo))
+
+## ☕ Support
+
+If this integration is useful to you, consider supporting its development:
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/fabiobrolo)
 
 ## 📄 License
 
