@@ -101,6 +101,7 @@
         "monitor_users": "Monitor Active User Sessions",
         "monitor_storage": "Monitor Storage & HDD Health Diagnostics",
         "monitor_network": "Monitor Network Interface & Link Speed",
+        "monitor_cloud": "Monitor Intelbras Cloud / P2P Status",
         "monitor_events": "Real-time Push Alerts (Storage & Login Failure)"
       }
     },
@@ -204,6 +205,15 @@
     "button": {
       "dvr_reboot": {
         "name": "Reboot"
+      },
+      "dvr_shutdown": {
+        "name": "Shutdown"
+      },
+      "dvr_sync_ntp": {
+        "name": "Sync NTP time"
+      },
+      "dvr_sync_ha_time": {
+        "name": "Sync time with Home Assistant"
       },
       "dvr_refresh": {
         "name": "Refresh data"
@@ -403,6 +413,16 @@
       },
       "system_time": {
         "name": "System time"
+      },
+      "cloud_status": {
+        "name": "Cloud status",
+        "state": {
+          "online": "Online",
+          "offline": "Offline",
+          "auth_failed": "Authentication failed",
+          "forbidden": "Forbidden",
+          "unknown": "Unknown"
+        }
       }
     },
     "switch": {
@@ -561,6 +581,15 @@
     },
     "backup_write_failed": {
       "message": "Failed to save configuration backup to {path}: {error}."
+    },
+    "shutdown_failed": {
+      "message": "Failed to shut down the DVR: {error}."
+    },
+    "sync_ntp_time_failed": {
+      "message": "Failed to synchronize DVR time via NTP: {error}."
+    },
+    "set_system_time_failed": {
+      "message": "Failed to set DVR system time: {error}."
     }
   },
   "issues": {
@@ -811,6 +840,52 @@
         "directory": {
           "name": "Directory",
           "description": "Target folder path on Home Assistant where the backup file will be saved (must be inside allowlist_external_dirs, e.g. /media/dvr_backups)."
+        }
+      }
+    },
+    "shutdown": {
+      "name": "Shutdown DVR",
+      "description": "Gracefully power off the DVR via RPC2 (magicBox.shutdown). Holds a firmware-fixed 3-minute power-off window before automatically rebooting if power is not cut.",
+      "fields": {
+        "entry_id": {
+          "name": "Entry ID",
+          "description": "The config entry ID of the DVR (optional if only one DVR is configured)."
+        }
+      }
+    },
+    "sync_ntp_time": {
+      "name": "Sync DVR NTP time",
+      "description": "Force immediate NTP clock synchronization on the DVR via RPC2 (netApp.adjustTimeWithNTP).",
+      "fields": {
+        "entry_id": {
+          "name": "Entry ID",
+          "description": "The config entry ID of the DVR (optional if only one DVR is configured)."
+        },
+        "address": {
+          "name": "NTP Server Address",
+          "description": "Optional NTP server hostname or IP address (defaults to DVR's configured NTP server)."
+        },
+        "port": {
+          "name": "NTP Port",
+          "description": "Optional NTP UDP port (defaults to DVR's configured port, usually 123)."
+        },
+        "timezone": {
+          "name": "Timezone Index",
+          "description": "Optional DVR timezone index (defaults to DVR's configured timezone)."
+        }
+      }
+    },
+    "set_system_time": {
+      "name": "Set DVR system time",
+      "description": "Set the DVR clock via RPC2 (global.setCurrentTime). Defaults to Home Assistant's current local date and time when omitted.",
+      "fields": {
+        "entry_id": {
+          "name": "Entry ID",
+          "description": "The config entry ID of the DVR (optional if only one DVR is configured)."
+        },
+        "time": {
+          "name": "Date and Time",
+          "description": "Optional target date/time in YYYY-MM-DD HH:MM:SS format (omit to use Home Assistant's current local time)."
         }
       }
     }

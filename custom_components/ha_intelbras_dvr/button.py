@@ -7,7 +7,9 @@ from typing import TYPE_CHECKING
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util import dt as dt_util
 
 if TYPE_CHECKING:
     from . import IntelbrasDVRConfigEntry
@@ -17,9 +19,11 @@ from .const import (
     CONF_MONITOR_STORAGE,
     CONF_PTZ_CHANNELS,
     DEFAULT_SATURATION_ANALOG,
+    DOMAIN,
     CameraFeature,
 )
 from .coordinator import IntelbrasCoordinator
+from .dvr import DVRError
 from .entity import CameraChannelEntity, DVREntity
 from .number import DEFAULT_VIDEO_COLOR
 from .ptz import PTZ_BUTTON_DESCRIPTIONS, PTZDirectionButton
@@ -30,6 +34,27 @@ DVR_REBOOT_DESCRIPTION = ButtonEntityDescription(
     key="dvr_reboot",
     translation_key="dvr_reboot",
     icon="mdi:restart",
+    entity_category=EntityCategory.CONFIG,
+)
+
+DVR_SHUTDOWN_DESCRIPTION = ButtonEntityDescription(
+    key="dvr_shutdown",
+    translation_key="dvr_shutdown",
+    icon="mdi:power",
+    entity_category=EntityCategory.CONFIG,
+)
+
+DVR_SYNC_NTP_DESCRIPTION = ButtonEntityDescription(
+    key="dvr_sync_ntp",
+    translation_key="dvr_sync_ntp",
+    icon="mdi:update",
+    entity_category=EntityCategory.CONFIG,
+)
+
+DVR_SYNC_HA_TIME_DESCRIPTION = ButtonEntityDescription(
+    key="dvr_sync_ha_time",
+    translation_key="dvr_sync_ha_time",
+    icon="mdi:clock-check-outline",
     entity_category=EntityCategory.CONFIG,
 )
 
@@ -78,6 +103,9 @@ async def async_setup_entry(
 
     entities: list[ButtonEntity] = [
         DVRRebootButton(coordinator, entry),
+        DVRShutdownButton(coordinator, entry),
+        DVRSyncNTPButton(coordinator, entry),
+        DVRSyncHATimeButton(coordinator, entry),
         DVRRefreshButton(coordinator, entry),
     ]
 
@@ -123,6 +151,94 @@ class DVRRebootButton(DVREntity, ButtonEntity):
             _LOGGER.error("DVR did not acknowledge the reboot command.")
         else:
             _LOGGER.info("DVR reboot initiated.")
+
+
+class DVRShutdownButton(DVREntity, ButtonEntity):
+    """Button that sends a graceful shutdown command to the DVR via RPC2."""
+
+    entity_description: ButtonEntityDescription = DVR_SHUTDOWN_DESCRIPTION
+
+    def __init__(
+        self, coordinator: IntelbrasCoordinator, entry: IntelbrasDVRConfigEntry
+    ) -> None:
+        """Initialise the shutdown button."""
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_shutdown"
+
+    async def async_press(self) -> None:
+        """Send shutdown command to the DVR."""
+        try:
+            ok = await self.coordinator.client.shutdown()
+        except DVRError as exc:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="shutdown_failed",
+                translation_placeholders={"error": str(exc)},
+            ) from exc
+        if not ok:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="shutdown_failed",
+                translation_placeholders={"error": "Command not acknowledged"},
+            )
+        _LOGGER.info("DVR shutdown initiated.")
+
+
+class DVRSyncNTPButton(DVREntity, ButtonEntity):
+    """Button that forces immediate NTP clock synchronization on the DVR via RPC2."""
+
+    entity_description: ButtonEntityDescription = DVR_SYNC_NTP_DESCRIPTION
+
+    def __init__(
+        self, coordinator: IntelbrasCoordinator, entry: IntelbrasDVRConfigEntry
+    ) -> None:
+        """Initialise the NTP sync button."""
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_sync_ntp"
+
+    async def async_press(self) -> None:
+        """Force immediate NTP synchronization using the DVR's configured NTP server."""
+        try:
+            await self.coordinator.client.sync_ntp_time()
+        except DVRError as exc:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="sync_ntp_time_failed",
+                translation_placeholders={"error": str(exc)},
+            ) from exc
+        await self.coordinator.async_request_refresh()
+
+
+class DVRSyncHATimeButton(DVREntity, ButtonEntity):
+    """Button that sets the DVR clock to Home Assistant's current local time via RPC2."""
+
+    entity_description: ButtonEntityDescription = DVR_SYNC_HA_TIME_DESCRIPTION
+
+    def __init__(
+        self, coordinator: IntelbrasCoordinator, entry: IntelbrasDVRConfigEntry
+    ) -> None:
+        """Initialise the Home Assistant time sync button."""
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_sync_ha_time"
+
+    async def async_press(self) -> None:
+        """Set the DVR clock to Home Assistant's current local time."""
+        target_time = dt_util.now().strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            ok = await self.coordinator.client.set_system_time(target_time)
+        except DVRError as exc:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="set_system_time_failed",
+                translation_placeholders={"error": str(exc)},
+            ) from exc
+        if not ok:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="set_system_time_failed",
+                translation_placeholders={"error": "Command not acknowledged"},
+            )
+        await self.coordinator.async_request_refresh()
 
 
 class DVRRefreshButton(DVREntity, ButtonEntity):

@@ -101,6 +101,7 @@
         "monitor_users": "Monitorar Sessões de Usuários Conectados",
         "monitor_storage": "Monitorar Diagnóstico e Integridade do HD",
         "monitor_network": "Monitorar Interface de Rede e Velocidade",
+        "monitor_cloud": "Monitorar Status da Nuvem Intelbras / P2P",
         "monitor_events": "Alertas Push em Tempo Real (Falha de HD e Invasão)"
       }
     },
@@ -204,6 +205,15 @@
     "button": {
       "dvr_reboot": {
         "name": "Reiniciar DVR"
+      },
+      "dvr_shutdown": {
+        "name": "Desligar DVR"
+      },
+      "dvr_sync_ntp": {
+        "name": "Sincronizar hora NTP"
+      },
+      "dvr_sync_ha_time": {
+        "name": "Sincronizar hora com Home Assistant"
       },
       "dvr_refresh": {
         "name": "Atualizar dados"
@@ -403,6 +413,16 @@
       },
       "system_time": {
         "name": "Hora do DVR"
+      },
+      "cloud_status": {
+        "name": "Status da nuvem",
+        "state": {
+          "online": "Online",
+          "offline": "Offline",
+          "auth_failed": "Falha de autenticação",
+          "forbidden": "Acesso negado",
+          "unknown": "Desconhecido"
+        }
       }
     },
     "switch": {
@@ -561,6 +581,15 @@
     },
     "backup_write_failed": {
       "message": "Falha ao salvar o backup de configuração em {path}: {error}."
+    },
+    "shutdown_failed": {
+      "message": "Falha ao desligar o DVR: {error}."
+    },
+    "sync_ntp_time_failed": {
+      "message": "Falha ao sincronizar o relógio do DVR via NTP: {error}."
+    },
+    "set_system_time_failed": {
+      "message": "Falha ao definir a hora do sistema do DVR: {error}."
     }
   },
   "issues": {
@@ -811,6 +840,52 @@
         "directory": {
           "name": "Pasta de Destino",
           "description": "Caminho da pasta no Home Assistant onde o arquivo de backup será salvo (deve estar em allowlist_external_dirs, ex.: /media/dvr_backups)."
+        }
+      }
+    },
+    "shutdown": {
+      "name": "Desligar DVR",
+      "description": "Desliga o DVR com segurança via RPC2 (magicBox.shutdown). Mantém uma janela fixa de 3 minutos no firmware para corte da alimentação antes de reiniciar automaticamente.",
+      "fields": {
+        "entry_id": {
+          "name": "ID da Entrada",
+          "description": "ID da entrada de configuração do DVR (opcional se houver apenas um DVR configurado)."
+        }
+      }
+    },
+    "sync_ntp_time": {
+      "name": "Sincronizar hora NTP do DVR",
+      "description": "Força a sincronização imediata do relógio do DVR via NTP por RPC2 (netApp.adjustTimeWithNTP).",
+      "fields": {
+        "entry_id": {
+          "name": "ID da Entrada",
+          "description": "ID da entrada de configuração do DVR (opcional se houver apenas um DVR configurado)."
+        },
+        "address": {
+          "name": "Servidor NTP",
+          "description": "Endereço ou IP opcional do servidor NTP (padrão: servidor configurado no DVR)."
+        },
+        "port": {
+          "name": "Porta NTP",
+          "description": "Porta UDP opcional do servidor NTP (padrão: porta configurada no DVR, geralmente 123)."
+        },
+        "timezone": {
+          "name": "Índice do Fuso Horário",
+          "description": "Índice opcional de fuso horário do DVR (padrão: fuso configurado no DVR)."
+        }
+      }
+    },
+    "set_system_time": {
+      "name": "Definir hora do sistema do DVR",
+      "description": "Define o relógio do DVR via RPC2 (global.setCurrentTime). Se omitido, utiliza a data e hora local atual do Home Assistant.",
+      "fields": {
+        "entry_id": {
+          "name": "ID da Entrada",
+          "description": "ID da entrada de configuração do DVR (opcional se houver apenas um DVR configurado)."
+        },
+        "time": {
+          "name": "Data e Hora",
+          "description": "Data/hora opcional no formato AAAA-MM-DD HH:MM:SS (omita para usar o horário local atual do Home Assistant)."
         }
       }
     }

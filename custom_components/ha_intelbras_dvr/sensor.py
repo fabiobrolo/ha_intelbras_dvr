@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from . import IntelbrasDVRConfigEntry
 from .const import (
     CONF_CHANNELS,
+    CONF_MONITOR_CLOUD,
     CONF_MONITOR_NETWORK,
     CONF_MONITOR_STORAGE,
     CONF_MONITOR_USERS,
@@ -71,6 +72,15 @@ SYSTEM_TIME_DESCRIPTION = SensorEntityDescription(
     key="system_time",
     translation_key="system_time",
     icon="mdi:clock-outline",
+    entity_category=EntityCategory.DIAGNOSTIC,
+)
+
+CLOUD_STATUS_DESCRIPTION = SensorEntityDescription(
+    key="cloud_status",
+    translation_key="cloud_status",
+    device_class=SensorDeviceClass.ENUM,
+    options=["online", "offline", "auth_failed", "forbidden", "unknown"],
+    icon="mdi:cloud-check-outline",
     entity_category=EntityCategory.DIAGNOSTIC,
 )
 
@@ -140,6 +150,9 @@ async def async_setup_entry(
 
     if entry.data.get(CONF_MONITOR_NETWORK, True):
         entities.append(DVRNetworkSpeedSensor(coordinator, entry))
+
+    if entry.data.get(CONF_MONITOR_CLOUD, True):
+        entities.append(DVRCloudStatusSensor(coordinator, entry))
 
     remote_devs = (coordinator.data or {}).get("remote_devices", {})
     for ch in channels:
@@ -470,3 +483,52 @@ class DVRSystemTimeSensor(DVREntity, SensorEntity):
     def native_value(self) -> str | None:
         """Return formatted DVR date/time."""
         return (self.coordinator.data or {}).get("system_time")
+
+
+class DVRCloudStatusSensor(DVREntity, SensorEntity):
+    """Reports the Intelbras Cloud / P2P connection status of the DVR."""
+
+    entity_description: SensorEntityDescription = CLOUD_STATUS_DESCRIPTION
+
+    def __init__(
+        self, coordinator: IntelbrasCoordinator, entry: IntelbrasDVRConfigEntry
+    ) -> None:
+        """Initialise the cloud status sensor."""
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_cloud_status"
+
+    @property
+    def native_value(self) -> str:
+        """Return normalized cloud connection status."""
+        cloud = (self.coordinator.data or {}).get("cloud_status") or {}
+        val = str(cloud.get("status") or "unknown")
+        return val if val in ("online", "offline", "auth_failed", "forbidden") else "unknown"
+
+    @property
+    def icon(self) -> str:
+        """Return a cloud icon reflecting current connectivity."""
+        status = self.native_value
+        if status == "online":
+            return "mdi:cloud-check-outline"
+        if status == "offline":
+            return "mdi:cloud-off-outline"
+        return "mdi:cloud-alert-outline"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return non-sensitive Intelbras Cloud / P2P metadata."""
+        cloud = (self.coordinator.data or {}).get("cloud_status") or {}
+        if not cloud:
+            return {}
+        attrs: dict[str, Any] = {
+            "raw_status": cloud.get("raw_status", "Unknown"),
+        }
+        if "enabled" in cloud:
+            attrs["enabled"] = cloud["enabled"]
+        if cloud.get("server"):
+            attrs["server"] = cloud["server"]
+        if cloud.get("register_server"):
+            attrs["register_server"] = cloud["register_server"]
+        if cloud.get("protocol"):
+            attrs["protocol"] = cloud["protocol"]
+        return attrs

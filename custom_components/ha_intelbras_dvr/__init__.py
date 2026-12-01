@@ -241,6 +241,29 @@ BACKUP_CONFIG_SCHEMA = vol.Schema(
     extra=vol.REMOVE_EXTRA,
 )
 
+SHUTDOWN_SCHEMA = vol.Schema(
+    {_ENTRY_ID_FIELD: cv.string},
+    extra=vol.REMOVE_EXTRA,
+)
+
+SYNC_NTP_TIME_SCHEMA = vol.Schema(
+    {
+        _ENTRY_ID_FIELD: cv.string,
+        vol.Optional("address"): cv.string,
+        vol.Optional("port"): vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
+        vol.Optional("timezone"): vol.All(vol.Coerce(int), vol.Range(min=0, max=64)),
+    },
+    extra=vol.REMOVE_EXTRA,
+)
+
+SET_SYSTEM_TIME_SCHEMA = vol.Schema(
+    {
+        _ENTRY_ID_FIELD: cv.string,
+        vol.Optional("time"): cv.string,
+    },
+    extra=vol.REMOVE_EXTRA,
+)
+
 _FILENAME_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -620,6 +643,68 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
             "format": backup_format,
         }
 
+    async def handle_shutdown(call: ServiceCall) -> None:
+        """Gracefully power off the DVR."""
+        data = _runtime(call)
+        try:
+            ok = await data.client.shutdown()
+        except DVRError as exc:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="shutdown_failed",
+                translation_placeholders={"error": str(exc)},
+            ) from exc
+        if not ok:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="shutdown_failed",
+                translation_placeholders={"error": "Command not acknowledged"},
+            )
+
+    async def handle_sync_ntp_time(call: ServiceCall) -> ServiceResponse:
+        """Force immediate NTP clock synchronization on the DVR."""
+        data = _runtime(call)
+        try:
+            result = await data.client.sync_ntp_time(
+                address=call.data.get("address"),
+                port=call.data.get("port"),
+                timezone=call.data.get("timezone"),
+            )
+        except DVRError as exc:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="sync_ntp_time_failed",
+                translation_placeholders={"error": str(exc)},
+            ) from exc
+        await data.coordinator.async_request_refresh()
+        return result
+
+    async def handle_set_system_time(call: ServiceCall) -> ServiceResponse:
+        """Set the DVR clock via RPC2 global.setCurrentTime (defaults to HA local time)."""
+        data = _runtime(call)
+        raw_time = call.data.get("time")
+        target_time = (
+            str(raw_time).strip()
+            if isinstance(raw_time, str) and raw_time.strip()
+            else dt_util.now().strftime("%Y-%m-%d %H:%M:%S")
+        )
+        try:
+            ok = await data.client.set_system_time(target_time)
+        except DVRError as exc:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="set_system_time_failed",
+                translation_placeholders={"error": str(exc)},
+            ) from exc
+        if not ok:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="set_system_time_failed",
+                translation_placeholders={"error": "Command not acknowledged"},
+            )
+        await data.coordinator.async_request_refresh()
+        return {"time": target_time}
+
     for name, handler, schema in [
         ("set_video_color", handle_set_video_color, SET_VIDEO_COLOR_SCHEMA),
         ("set_monitor_split", handle_set_monitor_split, SET_MONITOR_SPLIT_SCHEMA),
@@ -661,6 +746,29 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
         "backup_config",
         handle_backup_config,
         schema=BACKUP_CONFIG_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "shutdown",
+        handle_shutdown,
+        schema=SHUTDOWN_SCHEMA,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "sync_ntp_time",
+        handle_sync_ntp_time,
+        schema=SYNC_NTP_TIME_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "set_system_time",
+        handle_set_system_time,
+        schema=SET_SYSTEM_TIME_SCHEMA,
         supports_response=SupportsResponse.OPTIONAL,
     )
 

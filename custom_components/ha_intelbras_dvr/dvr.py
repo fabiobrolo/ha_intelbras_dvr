@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 import hashlib
 import json
 import logging
@@ -764,6 +766,7 @@ class IntelbrasClient:
             "users": False,
             "storage": False,
             "network": False,
+            "cloud": False,
             "logs": False,
         }
         try:
@@ -800,6 +803,13 @@ class IntelbrasClient:
                         break
         except Exception as exc:  # noqa: BLE001
             _LOGGER.debug("DVR logs query probe failed: %s", exc)
+
+        try:
+            cloud_info = await self.get_cloud_status()
+            if cloud_info and cloud_info.get("status"):
+                caps["cloud"] = True
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("DVR cloud status probe failed: %s", exc)
 
         return caps
 
@@ -2349,8 +2359,12 @@ class IntelbrasClient:
         )
         return resp.status_code == 200 and "ok" in resp.text.lower()
 
-    async def _export_config_backup_rpc2(self, timeout: float) -> bytes | None:
-        """Download the native restorable .backup archive using an ephemeral RPC2 session."""
+    @asynccontextmanager
+    async def _rpc2_session(
+        self,
+        timeout: float = 15.0,
+    ) -> AsyncIterator[tuple[httpx.AsyncClient, str, Callable[..., Any]]]:
+        """Open a serialized ephemeral RPC2 session and always log out on exit."""
         remaining = self.auth_lockout_remaining
         if remaining > 0:
             raise DVRAuthError(
@@ -2373,6 +2387,7 @@ class IntelbrasClient:
 
             session: str | None = None
             logged_in = False
+            req_id = 2
             rpc_timeout = httpx.Timeout(timeout, connect=8.0)
 
             async with httpx.AsyncClient(verify=False, timeout=rpc_timeout) as rpc_client:
@@ -2393,18 +2408,18 @@ class IntelbrasClient:
                     )
                     self._last_request_ts = time.monotonic()
                     if r1.status_code != 200:
-                        return None
+                        raise DVRError(f"RPC2 login challenge failed with HTTP {r1.status_code}")
                     try:
                         j1 = r1.json()
-                    except ValueError:
-                        return None
+                    except ValueError as exc:
+                        raise DVRError("Invalid JSON from RPC2 login challenge") from exc
 
                     session = j1.get("session")
                     params = j1.get("params") or {}
                     realm = params.get("realm")
                     random_nonce = params.get("random")
                     if not session or not realm or not random_nonce:
-                        return None
+                        raise DVRError("RPC2 login challenge missing session/realm/random")
 
                     h1 = hashlib.md5(
                         f"{self.username}:{realm}:{self.password}".encode()
@@ -2433,11 +2448,11 @@ class IntelbrasClient:
                     )
                     self._last_request_ts = time.monotonic()
                     if r2.status_code != 200:
-                        return None
+                        raise DVRError(f"RPC2 login failed with HTTP {r2.status_code}")
                     try:
                         j2 = r2.json()
-                    except ValueError:
-                        return None
+                    except ValueError as exc:
+                        raise DVRError("Invalid JSON from RPC2 login response") from exc
 
                     if not j2.get("result"):
                         err = j2.get("error") or {}
@@ -2452,47 +2467,55 @@ class IntelbrasClient:
                             raise DVRAuthError(
                                 f"RPC2 authentication failed ({err_code}): {err_msg}"
                             )
-                        _LOGGER.debug(
-                            "RPC2 login for config backup rejected (%s): %s",
-                            err_code,
-                            err_msg,
-                        )
-                        return None
+                        raise DVRError(f"RPC2 login rejected ({err_code}): {err_msg}")
 
                     logged_in = True
                     self.reset_auth_backoff()
-                    await asyncio.sleep(CGI_REQUEST_PACING)
 
-                    # Step 3: download native encrypted .backup archive
-                    r3 = await rpc_client.get(
-                        f"{self.base_url}{CONFIG_EXPORT_BACKUP_CGI}",
-                        params={"action": "All"},
-                        cookies={"DhWebClientSessionID": str(session)},
-                    )
-                    self._last_request_ts = time.monotonic()
-                    if (
-                        r3.status_code == 200
-                        and r3.content
-                        and not r3.content.lstrip().startswith(b'{"error"')
-                    ):
-                        return r3.content
-                    _LOGGER.debug(
-                        "configFileExport.backup returned status=%d len=%d",
-                        r3.status_code,
-                        len(r3.content),
-                    )
-                    return None
+                    async def _call_rpc(
+                        method: str,
+                        rpc_params: Any = None,
+                        *,
+                        call_timeout: float | None = None,
+                    ) -> dict[str, Any]:
+                        nonlocal req_id
+                        if CGI_REQUEST_PACING > 0:
+                            await asyncio.sleep(CGI_REQUEST_PACING)
+                        req_id += 1
+                        resp = await rpc_client.post(
+                            f"{self.base_url}{RPC2_PATH}",
+                            json={
+                                "method": method,
+                                "params": rpc_params,
+                                "id": req_id,
+                                "session": session,
+                            },
+                            timeout=call_timeout or timeout,
+                        )
+                        self._last_request_ts = time.monotonic()
+                        if resp.status_code != 200:
+                            raise DVRError(
+                                f"RPC2 {method} failed with HTTP {resp.status_code}"
+                            )
+                        try:
+                            return resp.json()
+                        except ValueError as exc:
+                            raise DVRError(
+                                f"Invalid JSON response from RPC2 {method}"
+                            ) from exc
+
+                    yield rpc_client, str(session), _call_rpc
                 except httpx.ConnectError as exc:
                     raise DVRConnectionError(
                         f"Cannot connect to DVR at {self.base_url}"
                     ) from exc
                 except httpx.TimeoutException as exc:
                     raise DVRConnectionError(
-                        f"Timeout exporting backup from DVR at {self.base_url}"
+                        f"Timeout communicating with DVR via RPC2 at {self.base_url}"
                     ) from exc
                 except httpx.HTTPError as exc:
                     raise DVRConnectionError(
-                        f"HTTP error exporting backup from DVR at {self.base_url}: {exc}"
+                        f"HTTP error communicating with DVR via RPC2 at {self.base_url}: {exc}"
                     ) from exc
                 finally:
                     if logged_in and session:
@@ -2502,7 +2525,7 @@ class IntelbrasClient:
                                 json={
                                     "method": "global.logout",
                                     "params": None,
-                                    "id": 3,
+                                    "id": req_id + 1,
                                     "session": session,
                                 },
                                 timeout=5.0,
@@ -2510,6 +2533,35 @@ class IntelbrasClient:
                             self._last_request_ts = time.monotonic()
                         except Exception:  # noqa: BLE001
                             pass
+
+    async def _export_config_backup_rpc2(self, timeout: float) -> bytes | None:
+        """Download the native restorable .backup archive using an ephemeral RPC2 session."""
+        try:
+            async with self._rpc2_session(timeout=timeout) as (rpc_client, session, _):
+                await asyncio.sleep(CGI_REQUEST_PACING)
+                r3 = await rpc_client.get(
+                    f"{self.base_url}{CONFIG_EXPORT_BACKUP_CGI}",
+                    params={"action": "All"},
+                    cookies={"DhWebClientSessionID": session},
+                )
+                self._last_request_ts = time.monotonic()
+                if (
+                    r3.status_code == 200
+                    and r3.content
+                    and not r3.content.lstrip().startswith(b'{"error"')
+                ):
+                    return r3.content
+                _LOGGER.debug(
+                    "configFileExport.backup returned status=%d len=%d",
+                    r3.status_code,
+                    len(r3.content),
+                )
+                return None
+        except (DVRAuthError, DVRConnectionError):
+            raise
+        except DVRError as exc:
+            _LOGGER.debug("RPC2 config backup unavailable (%s); falling back to CGI", exc)
+            return None
 
     async def export_config_backup(self, timeout: float = 30.0) -> tuple[bytes, str]:
         """Download a full DVR configuration backup.
@@ -2540,6 +2592,114 @@ class IntelbrasClient:
 
         backup_format = "json" if content.lstrip().startswith(b"{") else "backup"
         return content, backup_format
+
+    async def shutdown(self) -> bool:
+        """Gracefully power off the DVR via RPC2 ``magicBox.shutdown``."""
+        async with self._rpc2_session(timeout=15.0) as (_, _, call_rpc):
+            res = await call_rpc("magicBox.shutdown")
+            return bool(res.get("result"))
+
+    async def sync_ntp_time(
+        self,
+        *,
+        address: str | None = None,
+        port: int | None = None,
+        timezone: int | None = None,
+        timeout: float = 25.0,
+    ) -> dict[str, Any]:
+        """Force immediate NTP clock synchronization via RPC2 ``netApp.adjustTimeWithNTP``.
+
+        Any omitted parameter defaults to the DVR's current ``NTP`` table settings.
+        """
+        async with self._rpc2_session(timeout=timeout) as (_, _, call_rpc):
+            addr = address.strip() if isinstance(address, str) and address.strip() else None
+            prt = port
+            tz = timezone
+            if addr is None or prt is None or tz is None:
+                cfg_res = await call_rpc("configManager.getConfig", {"name": "NTP"})
+                table = (cfg_res.get("params") or {}).get("table") or {}
+                if addr is None:
+                    addr = str(table.get("Address") or "").strip()
+                if prt is None:
+                    prt = int(table.get("Port") or 123)
+                if tz is None:
+                    tz = int(table.get("TimeZone") if table.get("TimeZone") is not None else 0)
+
+            if not addr:
+                raise DVRError("No NTP server address configured on the DVR")
+
+            res = await call_rpc(
+                "netApp.adjustTimeWithNTP",
+                {"Address": addr, "Port": int(prt), "TimeZone": int(tz)},
+                call_timeout=timeout,
+            )
+            if not res.get("result"):
+                err = res.get("error") or {}
+                msg = err.get("message") or f"error code {err.get('code', 'unknown')}"
+                raise DVRError(f"NTP sync with {addr}:{prt} failed ({msg})")
+
+            return {
+                "address": addr,
+                "port": int(prt),
+                "timezone": int(tz),
+            }
+
+    async def set_system_time(
+        self,
+        dt_str: str,
+        *,
+        tolerance: int = 0,
+        timeout: float = 10.0,
+    ) -> bool:
+        """Set the DVR system clock via RPC2 ``global.setCurrentTime``.
+
+        ``dt_str`` must use ``YYYY-MM-DD HH:MM:SS`` format.
+        """
+        async with self._rpc2_session(timeout=timeout) as (_, _, call_rpc):
+            res = await call_rpc(
+                "global.setCurrentTime",
+                {"time": dt_str, "tolerance": int(tolerance)},
+                call_timeout=timeout,
+            )
+            return bool(res.get("result"))
+
+    async def get_cloud_status(self, timeout: float = 12.0) -> dict[str, Any]:
+        """Return Intelbras Cloud / P2P connection status via RPC2 ``Nat.getTurnStatus``."""
+        _detail_map = {
+            "Online": "online",
+            "Offline": "offline",
+            "AuthFailed": "auth_failed",
+            "LogonDeny": "forbidden",
+        }
+        async with self._rpc2_session(timeout=timeout) as (_, _, call_rpc):
+            res = await call_rpc("Nat.getTurnStatus")
+            if not res.get("result"):
+                return {}
+            raw_detail = str(
+                ((res.get("params") or {}).get("Status") or {}).get("Detail") or ""
+            ).strip()
+            status = _detail_map.get(raw_detail, "unknown")
+
+            result: dict[str, Any] = {
+                "status": status,
+                "raw_status": raw_detail or "Unknown",
+            }
+            try:
+                cfg_res = await call_rpc("configManager.getConfig", {"name": "T2UServer"})
+                tables = (cfg_res.get("params") or {}).get("table")
+                if isinstance(tables, list) and tables and isinstance(tables[0], dict):
+                    t0 = tables[0]
+                    result["enabled"] = bool(t0.get("Enable", False))
+                    if t0.get("Address"):
+                        result["server"] = str(t0["Address"])
+                    if t0.get("RegisterServer"):
+                        result["register_server"] = str(t0["RegisterServer"])
+                    if t0.get("Type"):
+                        result["protocol"] = str(t0["Type"])
+            except Exception as exc:  # noqa: BLE001
+                _LOGGER.debug("Could not read T2UServer metadata: %s", exc)
+
+            return result
 
     async def get_motion_detect_config(self) -> dict[int, dict[str, Any]]:
         """Fetch per-channel MotionDetect configuration from the DVR."""

@@ -18,6 +18,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_CHANNELS,
     CONF_FEATURES,
+    CONF_MONITOR_CLOUD,
     CONF_MONITOR_EVENTS,
     CONF_MONITOR_NETWORK,
     CONF_MONITOR_STORAGE,
@@ -67,6 +68,7 @@ class DVRRuntimeState(TypedDict, total=False):
     user_permissions: dict[str, Any]
     storage_diagnostics: dict[str, Any]
     network_interfaces: list[dict[str, Any]]
+    cloud_status: dict[str, Any]
     system_time: str | None
     online: bool
     response_time_ms: float | None
@@ -140,6 +142,7 @@ class IntelbrasCoordinator(DataUpdateCoordinator[DVRRuntimeState]):
         self._cached_storage_info: dict[str, Any] = {}
         self._cached_storage_diagnostics: dict[str, Any] = {}
         self._cached_network_interfaces: list[dict[str, Any]] = []
+        self._cached_cloud_status: dict[str, Any] = {}
         self._cached_ptz_status: dict[int, dict[str, Any]] = {}
         self._last_firmware_check: float = 0.0
         self._cached_firmware_info: dict[str, Any] = {
@@ -484,6 +487,7 @@ class IntelbrasCoordinator(DataUpdateCoordinator[DVRRuntimeState]):
             storage_info: dict[str, Any] = self._cached_storage_info
             storage_diagnostics: dict[str, Any] = self._cached_storage_diagnostics
             network_interfaces: list[dict[str, Any]] = self._cached_network_interfaces
+            cloud_status: dict[str, Any] = self._cached_cloud_status
 
             if should_run_slow_poll:
                 if self.config_entry.data.get(CONF_MONITOR_STORAGE, True):
@@ -518,6 +522,17 @@ class IntelbrasCoordinator(DataUpdateCoordinator[DVRRuntimeState]):
                         raise
                     except Exception as exc:  # noqa: BLE001
                         _LOGGER.debug("DVR get_network_interfaces error: %s", exc)
+
+                if self.config_entry.data.get(CONF_MONITOR_CLOUD, True):
+                    try:
+                        c_status = await self.client.get_cloud_status()
+                        if c_status:
+                            cloud_status = c_status
+                            self._cached_cloud_status = c_status
+                    except DVRAuthError:
+                        raise
+                    except Exception as exc:  # noqa: BLE001
+                        _LOGGER.debug("DVR get_cloud_status error: %s", exc)
 
                 features_map: dict[str, list[str]] = self.config_entry.data.get(
                     CONF_FEATURES, {}
@@ -634,6 +649,7 @@ class IntelbrasCoordinator(DataUpdateCoordinator[DVRRuntimeState]):
             "user_permissions": self._cached_user_permissions or {},
             "storage_diagnostics": storage_diagnostics,
             "network_interfaces": network_interfaces,
+            "cloud_status": cloud_status,
             "system_time": system_time,
             "online": True,
             "response_time_ms": self._last_response_time_ms,

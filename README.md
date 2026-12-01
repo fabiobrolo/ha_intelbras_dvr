@@ -107,6 +107,7 @@ Verified models and operational capabilities:
 | `sensor` | `disk_usage` | Diagnostic | Hard drive capacity (`total_gb`, `free_gb`), usage percentage |
 | `sensor` | `active_users` | Diagnostic | Count and session details of currently connected clients |
 | `sensor` | `network_speed` | Diagnostic | Physical ethernet interface link speed (Mbit/s) |
+| `sensor` | `cloud_status` | Diagnostic | Intelbras Cloud / P2P connection status (`online`, `offline`, `auth_failed`, `forbidden`, `unknown`) via RPC2 (`Nat.getTurnStatus`) — gated by `monitor_cloud` in Config/Options Flow |
 | `binary_sensor` | `event_stream` | Diagnostic | Real-time HTTP push stream connectivity |
 | `binary_sensor` | `storage_failure` | Diagnostic | Hardware disk failure / I/O error warning |
 | `binary_sensor` | `storage_not_exist` | Diagnostic | Missing or disconnected storage disk warning |
@@ -115,6 +116,9 @@ Verified models and operational capabilities:
 | `binary_sensor` | `network_link` | Diagnostic | Physical ethernet cable link connectivity |
 | `select` | `monitor_select` | Config | HDMI/VGA physical monitor split view selector |
 | `button` | `dvr_reboot` | Config | Hardware reboot button for the DVR |
+| `button` | `dvr_shutdown` | Config | Graceful hardware shutdown button via RPC2 (`magicBox.shutdown`, 3-min firmware power-off window) |
+| `button` | `dvr_sync_ntp` | Config | Force immediate NTP clock sync via RPC2 (`netApp.adjustTimeWithNTP`) |
+| `button` | `dvr_sync_ha_time` | Config | Sync DVR clock directly to Home Assistant's local time via RPC2 (`global.setCurrentTime`) |
 | `button` | `dvr_refresh` | Diagnostic | Refresh coordinator data on demand |
 | `button` | `refresh_storage` | Diagnostic | Refresh HDD partition health telemetry |
 | `update` | `firmware_update` | Config | Firmware update checker and cloud upgrade trigger |
@@ -185,7 +189,7 @@ To protect the DVR's embedded HTTP/CGI web server from overload (especially duri
 |---|---|---|---|
 | **Real-Time Push** | Continuous (`heartbeat=5s`) | Persistent HTTP stream (`eventManager.cgi?action=attach`): Motion, Smart Motion (Human/Vehicle), IVS (Tripwire/Intrusion), Video Loss, Video Blind, Storage Alerts, Login Failure | Instant (zero polling) |
 | **Fast Poll (Local DVR)** | Every **60 s** | Lightweight local DVR tables only (`VideoColor`, `RecordMode` — ~13 KB, no `Encode` bloat and no synchronous RPC to remote IP cameras), Physical Monitor Mode (`split.cgi`), Active Sessions (`userManager.cgi`), DVR Clock (`global.cgi`) | When changing monitor view, recording mode, or picture settings |
-| **Slow Poll (Extended & Diagnostics)** | Every **5 min (300 s)** | Extended camera config (`Encode`, `VideoWidget`, `VideoInOptions`, `VideoInDenoise`, `ImageEnhancement` — with automatic fallback to local tables if an IP camera RPC times out), Per-Channel Motion Detection (`MotionDetect`), Storage & HDD Diagnostics (`storageDevice.cgi`, deduplicated, with `healthy`, `total_human`, and `preallocated_disk` attributes), Network Interface & Speed (`netApp.cgi`), PTZ Status (`ptz.cgi`) | Pressing **Refresh Data** / **Refresh Camera** / **Refresh Storage Diagnostics**, toggling motion detection, or editing any profile, OSD, light compensation, or noise reduction entity in HA |
+| **Slow Poll (Extended & Diagnostics)** | Every **5 min (300 s)** | Extended camera config (`Encode`, `VideoWidget`, `VideoInOptions`, `VideoInDenoise`, `ImageEnhancement` — with automatic fallback to local tables if an IP camera RPC times out), Per-Channel Motion Detection (`MotionDetect`), Storage & HDD Diagnostics (`storageDevice.cgi`, deduplicated, with `healthy`, `total_human`, and `preallocated_disk` attributes), Network Interface & Speed (`netApp.cgi`), Intelbras Cloud / P2P Status (`Nat.getTurnStatus` via RPC2, gated by `monitor_cloud`), PTZ Status (`ptz.cgi`) | Pressing **Refresh Data** / **Refresh Camera** / **Refresh Storage Diagnostics**, toggling motion detection, or editing any profile, OSD, light compensation, or noise reduction entity in HA |
 | **Firmware Check** | Every **6 hours** | Online firmware version check (`CloudUpgrader/check` / `upgrade.cgi`) | On integration startup |
 | **One-Time Cache** | Startup / Reconfigure | Hardware info & version (`magicBox.cgi?action=getSystemInfo`, `getSoftwareVersion`, `getHardwareVersion`), Channel titles & Remote IP devices, Hardware capabilities (`encode.cgi?action=getCaps`, `devVideoInput.cgi?action=getCaps`), PTZ presets, User permission audit (`userManager.cgi?action=getUserInfo`) | On integration reload / reconfigure |
 | **Snapshots** | Configurable (`0.5s`–`30s`, default `1.0s`) | `snapshot.cgi` (fetched only while actively viewed on a dashboard) | Dynamic via `number.*_snapshot_interval` |
@@ -265,6 +269,9 @@ If the integration does not yet appear in your local HACS search cache:
 | `ha_intelbras_dvr.set_config` | Write one or more DVR `configManager` parameters directly (admin-only) | `params` (key/value map; empty strings automatically clear fields) |
 | `ha_intelbras_dvr.backup_config` | Download the DVR configuration backup file (`.backup` via RPC2, with JSON fallback) into a target folder (admin-only; optional response with `path`, `filename`, `size`, `format`) | `directory` (must be inside `allowlist_external_dirs`, e.g. `/media/dvr_backups`), `entry_id` (optional) |
 | `ha_intelbras_dvr.reboot` | Reboot the DVR hardware | `entry_id` (optional) |
+| `ha_intelbras_dvr.shutdown` | Gracefully power off the DVR via RPC2 (`magicBox.shutdown`, admin-only; 3-minute firmware-fixed power-off window before auto-reboot) | `entry_id` (optional) |
+| `ha_intelbras_dvr.sync_ntp_time` | Force immediate NTP clock sync via RPC2 (`netApp.adjustTimeWithNTP`, admin-only; optional response) | `address`, `port`, `timezone` (all optional — default to DVR's NTP table), `entry_id` (optional) |
+| `ha_intelbras_dvr.set_system_time` | Set the DVR clock directly via RPC2 (`global.setCurrentTime`, admin-only; optional response with `time`) | `time` (optional `YYYY-MM-DD HH:MM:SS` — defaults to Home Assistant's current local time), `entry_id` (optional) |
 
 > 💾 **Note on Disk Usage (`100%`):** Intelbras/Dahua DVRs pre-allocate 100% of disk space on format for circular recording. Seeing `100.0%` on `sensor.*_disk_usage` is normal — check the `healthy` and `preallocated_disk` attributes on the Storage Status and Disk Usage sensors to verify drive health.
 

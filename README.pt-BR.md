@@ -107,6 +107,7 @@ Modelos e capacidades verificados:
 | `sensor` | `disk_usage` | Diagnóstico | Capacidade do disco rígido (`total_gb`, `free_gb`) e porcentagem de uso |
 | `sensor` | `active_users` | Diagnóstico | Contagem e detalhes de sessão dos clientes conectados atualmente |
 | `sensor` | `network_speed` | Diagnóstico | Velocidade do link da interface ethernet (Mbit/s) |
+| `sensor` | `cloud_status` | Diagnóstico | Status da conexão Intelbras Cloud / P2P (`online`, `offline`, `auth_failed`, `forbidden`, `unknown`) via RPC2 (`Nat.getTurnStatus`) — controlado por `monitor_cloud` no Config/Options Flow |
 | `binary_sensor` | `event_stream` | Diagnóstico | Conectividade do fluxo de eventos HTTP em tempo real |
 | `binary_sensor` | `storage_failure` | Diagnóstico | Alerta de falha de hardware / erro de I/O no disco |
 | `binary_sensor` | `storage_not_exist` | Diagnóstico | Alerta de disco de armazenamento ausente ou desconectado |
@@ -115,6 +116,9 @@ Modelos e capacidades verificados:
 | `binary_sensor` | `network_link` | Diagnóstico | Conectividade física do cabo de rede ethernet |
 | `select` | `monitor_select` | Configuração | Seletor de modo de mosaico para monitor físico HDMI/VGA |
 | `button` | `dvr_reboot` | Configuração | Botão para reinicializar o hardware do DVR |
+| `button` | `dvr_shutdown` | Configuração | Botão para desligar o DVR com segurança via RPC2 (`magicBox.shutdown`, janela fixa de 3 min no firmware para corte de energia) |
+| `button` | `dvr_sync_ntp` | Configuração | Forçar sincronização imediata do relógio via NTP por RPC2 (`netApp.adjustTimeWithNTP`) |
+| `button` | `dvr_sync_ha_time` | Configuração | Sincronizar o relógio do DVR diretamente com o horário local do Home Assistant via RPC2 (`global.setCurrentTime`) |
 | `button` | `dvr_refresh` | Diagnóstico | Atualização dos dados do coordenador sob demanda |
 | `button` | `refresh_storage` | Diagnóstico | Atualização da telemetria de integridade das partições do HD |
 | `update` | `firmware_update` | Configuração | Verificador de atualizações de firmware e acionador de upgrade em nuvem |
@@ -185,7 +189,7 @@ Para proteger o servidor HTTP/CGI embarcado do DVR contra sobrecarga (especialme
 |---|---|---|---|
 | **Push em Tempo Real** | Contínuo (`heartbeat=5s`) | Stream HTTP persistente (`eventManager.cgi?action=attach`): Movimento, Smart Motion (Humano/Veículo), IVS (Linha/Cerca Virtual), Perda de Vídeo, Mascaramento, Alertas de HD e Falha de Login | Instantâneo (sem polling) |
 | **Polling Rápido (Local no DVR)** | A cada **60 s** | Apenas tabelas leves locais do DVR (`VideoColor`, `RecordMode` — ~13 KB, sem o peso do `Encode` e sem RPC síncrono para câmeras IP remotas), Modo do Monitor (`split.cgi`), Usuários Conectados (`userManager.cgi`) e Hora do DVR (`global.cgi`) | Ao alterar saída de monitor, modo de gravação ou ajustes básicos de imagem |
-| **Polling Lento (Estendido e Diagnóstico)** | A cada **5 min (300 s)** | Configurações estendidas de câmera (`Encode`, `VideoWidget`, `VideoInOptions`, `VideoInDenoise`, `ImageEnhancement` — com fallback automático para tabelas locais caso algum RPC de câmera IP dê timeout), Detecção de Movimento por Canal (`MotionDetect`), Diagnóstico e Uso de HD (`storageDevice.cgi`, sem chamadas duplicadas, com atributos `healthy`, `total_human` e `preallocated_disk`), Interface e Velocidade de Rede (`netApp.cgi`) e Status PTZ (`ptz.cgi`) | Ao pressionar **Atualizar dados** / **Atualizar câmera** / **Atualizar diagnóstico do HD**, alternar detecção de movimento, ou editar qualquer entidade de perfil, OSD, compensação de luz ou redução de ruído no HA |
+| **Polling Lento (Estendido e Diagnóstico)** | A cada **5 min (300 s)** | Configurações estendidas de câmera (`Encode`, `VideoWidget`, `VideoInOptions`, `VideoInDenoise`, `ImageEnhancement` — com fallback automático para tabelas locais caso algum RPC de câmera IP dê timeout), Detecção de Movimento por Canal (`MotionDetect`), Diagnóstico e Uso de HD (`storageDevice.cgi`, sem chamadas duplicadas, com atributos `healthy`, `total_human` e `preallocated_disk`), Interface e Velocidade de Rede (`netApp.cgi`), Status da Nuvem Intelbras / P2P (`Nat.getTurnStatus` via RPC2, controlado por `monitor_cloud`) e Status PTZ (`ptz.cgi`) | Ao pressionar **Atualizar dados** / **Atualizar câmera** / **Atualizar diagnóstico do HD**, alternar detecção de movimento, ou editar qualquer entidade de perfil, OSD, compensação de luz ou redução de ruído no HA |
 | **Verificação de Firmware** | A cada **6 horas** | Verificação de nova versão de firmware (`CloudUpgrader/check` / `upgrade.cgi`) | Na inicialização da integração |
 | **Cache Único (Inicialização)** | Startup / Reconfiguração | Dados e versão de hardware (`magicBox.cgi?action=getSystemInfo`, `getSoftwareVersion`, `getHardwareVersion`), Títulos dos canais e Dispositivos IP remotos, Capacidades de hardware (`encode.cgi?action=getCaps`, `devVideoInput.cgi?action=getCaps`), Predefinições PTZ e Auditoria de permissões do usuário (`userManager.cgi?action=getUserInfo`) | Ao recarregar ou reconfigurar a integração |
 | **Instantâneos (Snapshots)** | Configurável (`0,5s`–`30s`, padrão `1,0s`) | `snapshot.cgi` (requisitado apenas enquanto estiver sendo visualizado ativamente em um dashboard) | Dinâmico via `number.*_taxa_de_atualizacao_dos_instantaneos` |
@@ -265,6 +269,9 @@ Caso a integração ainda não apareça no cache de busca do seu HACS:
 | `ha_intelbras_dvr.set_config` | Grava diretamente um ou mais parâmetros `configManager` no DVR (somente admin) | `params` (mapa chave/valor; strings vazias limpam campos automaticamente) |
 | `ha_intelbras_dvr.backup_config` | Baixa o arquivo de backup de configuração do DVR (`.backup` via RPC2, com fallback em JSON) para uma pasta de destino (somente admin; resposta opcional com `path`, `filename`, `size`, `format`) | `directory` (deve estar em `allowlist_external_dirs`, ex.: `/media/dvr_backups`), `entry_id` (opcional) |
 | `ha_intelbras_dvr.reboot` | Reinicializa o hardware do DVR | `entry_id` (opcional) |
+| `ha_intelbras_dvr.shutdown` | Desliga o DVR com segurança via RPC2 (`magicBox.shutdown`, somente admin; janela fixa de 3 min no firmware antes de reiniciar se a energia não for cortada) | `entry_id` (opcional) |
+| `ha_intelbras_dvr.sync_ntp_time` | Força sincronização imediata do relógio via NTP por RPC2 (`netApp.adjustTimeWithNTP`, somente admin; resposta opcional) | `address`, `port`, `timezone` (todos opcionais — usam a tabela NTP do DVR), `entry_id` (opcional) |
+| `ha_intelbras_dvr.set_system_time` | Define o relógio do DVR diretamente via RPC2 (`global.setCurrentTime`, somente admin; resposta opcional com `time`) | `time` (opcional `AAAA-MM-DD HH:MM:SS` — usa o horário local atual do Home Assistant se omitido), `entry_id` (opcional) |
 
 > 💾 **Nota sobre Uso de Disco (`100%`):** DVRs Intelbras/Dahua pré-alocam 100% do espaço do HD na formatação para gravação circular. Exibir `100,0%` em `sensor.*_uso_de_disco` é normal — consulte os atributos `healthy` e `preallocated_disk` nos sensores de Status do HD e Uso de Disco para verificar a saúde real do disco.
 

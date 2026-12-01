@@ -6,7 +6,7 @@ from enum import StrEnum
 from homeassistant.const import Platform
 
 DOMAIN = "ha_intelbras_dvr"
-INTEGRATION_VERSION = "0.9.3"
+INTEGRATION_VERSION = "0.9.4"
 
 # ---------------------------------------------------------------------------
 # Configuration keys
@@ -21,6 +21,7 @@ CONF_SNAPSHOT_INTERVAL = "snapshot_interval"
 CONF_MONITOR_USERS = "monitor_users"
 CONF_MONITOR_STORAGE = "monitor_storage"
 CONF_MONITOR_NETWORK = "monitor_network"
+CONF_MONITOR_CLOUD = "monitor_cloud"
 CONF_MONITOR_EVENTS = "monitor_events"
 
 # ---------------------------------------------------------------------------
@@ -147,6 +148,7 @@ SYSTEM_FEATURES: frozenset[str] = frozenset({
     CONF_MONITOR_USERS,
     CONF_MONITOR_STORAGE,
     CONF_MONITOR_NETWORK,
+    CONF_MONITOR_CLOUD,
     CONF_MONITOR_EVENTS,
 })
 

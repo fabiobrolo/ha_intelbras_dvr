@@ -37,6 +37,7 @@ from .const import (
     CONF_CHANNELS,
     CONF_FEATURES,
     CONF_HTTP_PORT,
+    CONF_MONITOR_CLOUD,
     CONF_MONITOR_EVENTS,
     CONF_MONITOR_NETWORK,
     CONF_MONITOR_STORAGE,
@@ -297,6 +298,7 @@ class IntelbrasDVRConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_MONITOR_USERS: CONF_MONITOR_USERS in enabled,
                     CONF_MONITOR_STORAGE: CONF_MONITOR_STORAGE in enabled,
                     CONF_MONITOR_NETWORK: CONF_MONITOR_NETWORK in enabled,
+                    CONF_MONITOR_CLOUD: CONF_MONITOR_CLOUD in enabled,
                     CONF_MONITOR_EVENTS: CONF_MONITOR_EVENTS in enabled,
                 },
             )
@@ -696,6 +698,7 @@ class IntelbrasDVROptionsFlow(OptionsFlow):
                 CONF_MONITOR_USERS: CONF_MONITOR_USERS in enabled,
                 CONF_MONITOR_STORAGE: CONF_MONITOR_STORAGE in enabled,
                 CONF_MONITOR_NETWORK: CONF_MONITOR_NETWORK in enabled,
+                CONF_MONITOR_CLOUD: CONF_MONITOR_CLOUD in enabled,
                 CONF_MONITOR_EVENTS: CONF_MONITOR_EVENTS in enabled,
             }
             if self.hass.config_entries.async_update_entry(
@@ -750,6 +753,8 @@ class IntelbrasDVROptionsFlow(OptionsFlow):
             current_enabled.append(CONF_MONITOR_STORAGE)
         if self.config_entry.data.get(CONF_MONITOR_NETWORK, True) and self._system_caps.get("network", True):
             current_enabled.append(CONF_MONITOR_NETWORK)
+        if self.config_entry.data.get(CONF_MONITOR_CLOUD, True) and self._system_caps.get("cloud", True):
+            current_enabled.append(CONF_MONITOR_CLOUD)
         if self.config_entry.data.get(CONF_MONITOR_EVENTS, True):
             current_enabled.append(CONF_MONITOR_EVENTS)
 
@@ -832,6 +837,8 @@ async def _async_feature_options(
         keys.append(CONF_MONITOR_STORAGE)
     if caps.get("network", True):
         keys.append(CONF_MONITOR_NETWORK)
+    if caps.get("cloud", True):
+        keys.append(CONF_MONITOR_CLOUD)
     keys.append(CONF_MONITOR_EVENTS)
 
     return [
@@ -857,5 +864,7 @@ def _default_features(
         defaults.append(CONF_MONITOR_STORAGE)
     if caps.get("network", True):
         defaults.append(CONF_MONITOR_NETWORK)
+    if caps.get("cloud", True):
+        defaults.append(CONF_MONITOR_CLOUD)
     defaults.append(CONF_MONITOR_EVENTS)
     return defaults

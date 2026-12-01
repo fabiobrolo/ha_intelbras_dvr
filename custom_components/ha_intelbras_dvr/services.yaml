@@ -428,3 +428,71 @@ backup_config:
       example: "/media/dvr_backups"
       selector:
         text:
+
+shutdown:
+  name: Shutdown DVR
+  description: Gracefully power off the Intelbras DVR via RPC2 (magicBox.shutdown). The DVR stops recording safely and holds a firmware-fixed 3-minute power-off window before automatically rebooting if power is not cut.
+  fields:
+    entry_id:
+      name: Entry ID
+      description: The config entry ID of the DVR (optional if only one DVR is configured).
+      required: false
+      selector:
+        config_entry:
+          integration: ha_intelbras_dvr
+
+sync_ntp_time:
+  name: Sync DVR NTP Time
+  description: Force immediate NTP clock synchronization on the DVR via RPC2 (netApp.adjustTimeWithNTP). Omit optional fields to use the DVR's configured NTP settings.
+  fields:
+    entry_id:
+      name: Entry ID
+      description: The config entry ID of the DVR (optional if only one DVR is configured).
+      required: false
+      selector:
+        config_entry:
+          integration: ha_intelbras_dvr
+    address:
+      name: NTP Server Address
+      description: Optional NTP server hostname or IP address (defaults to DVR's configured NTP server).
+      required: false
+      example: "pool.ntp.br"
+      selector:
+        text:
+    port:
+      name: NTP Port
+      description: Optional NTP UDP port (defaults to DVR's configured port, usually 123).
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 65535
+          mode: box
+    timezone:
+      name: Timezone Index
+      description: Optional DVR timezone index (defaults to DVR's configured timezone).
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 64
+          mode: box
+
+set_system_time:
+  name: Set DVR System Time
+  description: Set the DVR clock via RPC2 (global.setCurrentTime). Defaults to Home Assistant's current local date and time when omitted.
+  fields:
+    entry_id:
+      name: Entry ID
+      description: The config entry ID of the DVR (optional if only one DVR is configured).
+      required: false
+      selector:
+        config_entry:
+          integration: ha_intelbras_dvr
+    time:
+      name: Date and Time
+      description: "Optional target date/time in YYYY-MM-DD HH:MM:SS format (omit to use Home Assistant's current local time)."
+      required: false
+      example: "2026-12-01 15:30:00"
+      selector:
+        text:

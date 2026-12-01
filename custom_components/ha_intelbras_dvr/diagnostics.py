@@ -97,6 +97,7 @@ async def async_get_config_entry_diagnostics(
                 async_redact_data(iface, TO_REDACT)
                 for iface in coord_data.get("network_interfaces", [])
             ],
+            "cloud_status": coord_data.get("cloud_status"),
             "active_users": [
                 async_redact_data(u, TO_REDACT)
                 for u in coord_data.get("active_users", [])
