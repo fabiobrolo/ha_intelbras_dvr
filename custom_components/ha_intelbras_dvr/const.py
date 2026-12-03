@@ -6,7 +6,7 @@ from enum import StrEnum
 from homeassistant.const import Platform
 
 DOMAIN = "ha_intelbras_dvr"
-INTEGRATION_VERSION = "0.9.4"
+INTEGRATION_VERSION = "0.9.5"
 
 # ---------------------------------------------------------------------------
 # Configuration keys

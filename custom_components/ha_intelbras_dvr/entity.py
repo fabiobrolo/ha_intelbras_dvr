@@ -88,18 +88,19 @@ def camera_device_info(
     runtime = getattr(entry, "runtime_data", None)
     dvr_dev_id: str | None = getattr(runtime, "dvr_device_id", None) if runtime else None
 
-    info = DeviceInfo(
-        identifiers={(DOMAIN, f"{entry.entry_id}_ch{channel}")},
-        name=channel_name or f"Channel {channel + 1}",
-        manufacturer=manufacturer,
-        model=model,
-        sw_version=sw_version,
-        serial_number=serial_number,
-        configuration_url=config_url,
-    )
+    # Pass via_device_id in the constructor for compatibility with both dataclass (HA 2026.11+) and TypedDict DeviceInfo.
+    device_kwargs: dict[str, Any] = {
+        "identifiers": {(DOMAIN, f"{entry.entry_id}_ch{channel}")},
+        "name": channel_name or f"Channel {channel + 1}",
+        "manufacturer": manufacturer,
+        "model": model,
+        "sw_version": sw_version,
+        "serial_number": serial_number,
+        "configuration_url": config_url,
+    }
     if dvr_dev_id:
-        info["via_device_id"] = dvr_dev_id
-    return info
+        device_kwargs["via_device_id"] = dvr_dev_id
+    return DeviceInfo(**device_kwargs)
 
 
 class DVREntity(CoordinatorEntity[IntelbrasCoordinator]):
