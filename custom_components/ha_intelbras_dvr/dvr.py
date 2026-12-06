@@ -1707,7 +1707,8 @@ class IntelbrasClient:
                                 and (mode != "split1" or actual_group == group)
                             ):
                                 return True
-                            _LOGGER.warning(
+                            log_fn = _LOGGER.warning if attempt == 3 else _LOGGER.debug
+                            log_fn(
                                 "Monitor split verification mismatch (attempt %d/3): requested %s:%d, DVR reported %s:%s",
                                 attempt,
                                 mode,
@@ -1718,7 +1719,19 @@ class IntelbrasClient:
                         except Exception:  # noqa: BLE001
                             return True
                 except Exception as exc:  # noqa: BLE001
-                    _LOGGER.warning(
+                    # Fail fast when the DVR is unreachable over TCP instead of retrying 3x and flooding logs.
+                    if isinstance(exc, DVRConnectionError) and isinstance(
+                        exc.__cause__, (httpx.ConnectError, httpx.ConnectTimeout)
+                    ):
+                        _LOGGER.warning(
+                            "Failed to set monitor split to %s:%d (DVR unreachable): %s",
+                            mode,
+                            group,
+                            exc,
+                        )
+                        return False
+                    log_fn = _LOGGER.warning if attempt == 3 else _LOGGER.debug
+                    log_fn(
                         "Failed to set monitor split to %s:%d (attempt %d/3): %s",
                         mode,
                         group,
@@ -1919,6 +1932,9 @@ class IntelbrasClient:
                     params={"action": "getConfig", "name": extended_tables},
                 )
             except DVRConnectionError as exc:
+                # Propagate immediately when the DVR itself is unreachable instead of issuing a redundant fallback query.
+                if isinstance(exc.__cause__, (httpx.ConnectError, httpx.ConnectTimeout)):
+                    raise
                 _LOGGER.warning(
                     "Extended DVR config query timed out/failed (%s); falling back to lightweight local tables.",
                     exc,
