@@ -32,6 +32,7 @@ from homeassistant.helpers import (
     entity_registry as er,
     translation,
 )
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.util import dt as dt_util
 
@@ -808,6 +809,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: IntelbrasDVRConfigEntry)
         hass, entry, client, main_coordinator=coordinator
     )
 
+    await coordinator.async_load_startup_cache()
+
     try:
         await coordinator.async_config_entry_first_refresh()
     except ConfigEntryNotReady:
@@ -830,11 +833,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: IntelbrasDVRConfigEntry)
             translation_placeholders={"host": str(entry.data[CONF_HOST])},
         ) from exc
 
-    try:
-        await event_coordinator.async_refresh()
-    except Exception:  # noqa: BLE001
-        pass
-
+    # Start real-time event stream in background (fetches initial event baseline asynchronously).
     await event_coordinator.async_start()
 
     # Load localized strings for dynamic select options and media browser labels
@@ -972,6 +971,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: IntelbrasDVRConfigEntry)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
+    # Populate slow-poll diagnostics, firmware status, and revalidate hardware cache in background.
+    coordinator.async_schedule_warmup()
+
     return True
 
 
@@ -979,13 +981,23 @@ async def async_unload_entry(
     hass: HomeAssistant, entry: IntelbrasDVRConfigEntry
 ) -> bool:
     """Unload a config entry and close the HTTP client."""
-    if hasattr(entry, "runtime_data") and entry.runtime_data.event_coordinator:
-        await entry.runtime_data.event_coordinator.async_stop()
+    if hasattr(entry, "runtime_data") and entry.runtime_data:
+        if entry.runtime_data.coordinator:
+            await entry.runtime_data.coordinator.async_shutdown_tasks()
+        if entry.runtime_data.event_coordinator:
+            await entry.runtime_data.event_coordinator.async_stop()
 
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded and hasattr(entry, "runtime_data") and entry.runtime_data:
         await entry.runtime_data.client.close()
     return unloaded
+
+
+async def async_remove_entry(
+    hass: HomeAssistant, entry: IntelbrasDVRConfigEntry
+) -> None:
+    """Remove persisted startup cache when the config entry is deleted."""
+    await Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.startup_cache").async_remove()
 
 
 async def async_remove_config_entry_device(

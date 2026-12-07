@@ -76,13 +76,13 @@ class DVRFirmwareUpdate(DVREntity, UpdateEntity):
             return self.installed_version
         return latest
 
-    @property
-    def release_notes(self) -> str | None:
+    async def async_release_notes(self) -> str | None:
         """Return firmware release notes if the DVR provides them."""
         fw: dict[str, Any] = (self.coordinator.data or {}).get(
             "firmware_update", {}
         )
-        return fw.get("release_notes")
+        notes = fw.get("release_notes")
+        return str(notes) if notes else None
 
     @property
     def release_url(self) -> str | None:
@@ -93,11 +93,14 @@ class DVRFirmwareUpdate(DVREntity, UpdateEntity):
         return f"http://{host}{port_str}/#/system/upgrade" if host else None
 
     @property
-    def in_progress(self) -> bool | int:
-        """Return True (or a percentage) while an install is running."""
-        if self._install_progress is not None:
-            return self._install_progress
+    def in_progress(self) -> bool:
+        """Return True while an install is running."""
         return self._installing
+
+    @property
+    def update_percentage(self) -> int | None:
+        """Return installation progress percentage while an install is running."""
+        return self._install_progress if self._installing else None
 
     async def async_install(
         self,

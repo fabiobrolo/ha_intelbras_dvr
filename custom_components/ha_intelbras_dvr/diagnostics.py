@@ -65,6 +65,12 @@ async def async_get_config_entry_diagnostics(
             "online": coord_data.get("online", False),
             "response_time_ms": coord_data.get("response_time_ms"),
             "consecutive_failures": coord_data.get("consecutive_failures", 0),
+            "startup_cache_loaded": (
+                coordinator._startup_cache_loaded if coordinator else False
+            ),
+            "warmup_completed": (
+                coordinator._warmup_completed if coordinator else False
+            ),
             "system_time": coord_data.get("system_time"),
             "software_version": coord_data.get("software_version"),
             "hardware_version": coord_data.get("hardware_version"),

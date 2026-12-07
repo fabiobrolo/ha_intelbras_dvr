@@ -12,6 +12,7 @@ from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -39,6 +40,9 @@ from .const import (
 from .dvr import DVRAuthError, DVRConnectionError, IntelbrasClient
 
 _LOGGER = logging.getLogger(__name__)
+
+_STARTUP_CACHE_VERSION = 1
+_STARTUP_WARMUP_DELAY = 1.5
 
 
 class DVRRuntimeState(TypedDict, total=False):
@@ -152,7 +156,19 @@ class IntelbrasCoordinator(DataUpdateCoordinator[DVRRuntimeState]):
         }
         self._refresh_video_color_task: asyncio.Task[None] | None = None
         self._refresh_monitor_task: asyncio.Task[None] | None = None
+        self._warmup_task: asyncio.Task[None] | None = None
         self._selected_config_profile: dict[int, str] = {}
+        self._startup_store: Store[dict[str, Any]] = Store(
+            hass,
+            _STARTUP_CACHE_VERSION,
+            f"{DOMAIN}.{entry.entry_id}.startup_cache",
+        )
+        self._initial_refresh_pending: bool = True
+        self._startup_cache_loaded: bool = False
+        self._needs_background_revalidation: bool = False
+        self._motion_detect_seeded: bool = False
+        self._extended_seeded: bool = False
+        self._warmup_completed: bool = False
 
     @property
     def selected_channels(self) -> list[int]:
@@ -169,6 +185,303 @@ class IntelbrasCoordinator(DataUpdateCoordinator[DVRRuntimeState]):
         """Return the saved mapping of channel index to channel name."""
         raw: dict[str, str] = self.config_entry.data.get("channel_names", {})
         return {int(k): v for k, v in raw.items()}
+
+    async def async_load_startup_cache(self) -> bool:
+        """Restore persisted hardware/capability metadata for fast startup."""
+        try:
+            cached = await self._startup_store.async_load()
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Could not load startup capability cache: %s", exc)
+            return False
+
+        if not isinstance(cached, dict) or cached.get("host") != self.client.host:
+            return False
+
+        sys_info = cached.get("system_info")
+        if isinstance(sys_info, dict) and sys_info:
+            self._cached_system_info = {str(k): str(v) for k, v in sys_info.items()}
+
+        sw_ver = cached.get("software_version")
+        if isinstance(sw_ver, str) and sw_ver.strip():
+            self._cached_software_version = sw_ver.strip()
+
+        if "hardware_version" in cached:
+            hw_ver = cached.get("hardware_version")
+            self._cached_hardware_version = str(hw_ver) if hw_ver else None
+            self._hw_version_loaded = True
+
+        mcaps = cached.get("monitor_caps")
+        if isinstance(mcaps, list) and mcaps:
+            self._cached_monitor_caps = [int(x) for x in mcaps]
+
+        total_ch = cached.get("total_channels")
+        if isinstance(total_ch, int) and total_ch > 0:
+            self.client._total_channels = total_ch
+
+        raw_remote = cached.get("raw_remote_devices")
+        if isinstance(raw_remote, dict):
+            self.client._remote_devices = {
+                int(k): dict(v) for k, v in raw_remote.items() if isinstance(v, dict)
+            }
+
+        remote_devs = cached.get("remote_devices")
+        if isinstance(remote_devs, dict):
+            self._cached_remote_devices = {
+                int(k): dict(v) for k, v in remote_devs.items() if isinstance(v, dict)
+            }
+
+        sig_formats = cached.get("channel_signal_formats")
+        if isinstance(sig_formats, dict):
+            self.client._channel_signal_formats = {
+                int(k): str(v) for k, v in sig_formats.items()
+            }
+
+        video_caps = cached.get("video_input_caps")
+        if isinstance(video_caps, dict):
+            restored_caps = {
+                int(k): dict(v) for k, v in video_caps.items() if isinstance(v, dict)
+            }
+            self.client._video_input_caps.update(restored_caps)
+            if set(self.selected_channels).issubset(restored_caps.keys()):
+                self._video_caps_loaded = True
+
+        cached_channels = {int(c) for c in cached.get("channels", [])}
+        cached_ptz = {int(c) for c in cached.get("ptz_channels", [])}
+
+        motion_detect = cached.get("motion_detect")
+        if isinstance(motion_detect, dict):
+            self._cached_motion_detect = {
+                int(k): dict(v) for k, v in motion_detect.items() if isinstance(v, dict)
+            }
+            if set(self.selected_channels).issubset(cached_channels) and (
+                bool(self._cached_motion_detect) or not self._has_motion_feature(self.selected_channels)
+            ):
+                self._motion_detect_seeded = True
+
+        video_widget = cached.get("video_widget")
+        if isinstance(video_widget, dict):
+            self.client._video_widget = {
+                int(k): dict(v) for k, v in video_widget.items() if isinstance(v, dict)
+            }
+
+        video_in_options = cached.get("video_in_options")
+        if isinstance(video_in_options, dict):
+            self.client._video_in_options = {
+                int(k): dict(v) for k, v in video_in_options.items() if isinstance(v, dict)
+            }
+
+        if (
+            "video_widget" in cached
+            and "video_in_options" in cached
+            and set(self.selected_channels).issubset(cached_channels)
+            and bool(self.client._video_widget)
+        ):
+            self._extended_seeded = True
+
+        ptz_presets = cached.get("ptz_presets")
+        if isinstance(ptz_presets, dict):
+            self._cached_ptz_presets = {
+                int(ch): {int(pid): str(name) for pid, name in presets.items()}
+                for ch, presets in ptz_presets.items()
+                if isinstance(presets, dict)
+            }
+            if set(self.ptz_channels).issubset(cached_ptz):
+                self._presets_loaded = True
+
+        if (
+            self._cached_system_info is not None
+            and self._cached_monitor_caps is not None
+            and self._cached_remote_devices is not None
+        ):
+            self._titles_synced = True
+            self._startup_cache_loaded = True
+            self._needs_background_revalidation = True
+            _LOGGER.debug(
+                "Loaded startup capability cache for %s (video_caps=%s, motion=%s, ptz=%s)",
+                self.client.host,
+                self._video_caps_loaded,
+                self._motion_detect_seeded,
+                self._presets_loaded,
+            )
+            return True
+        return False
+
+    async def async_save_startup_cache(self) -> None:
+        """Persist static hardware/capability metadata for fast subsequent restarts."""
+        payload: dict[str, Any] = {
+            "host": self.client.host,
+            "channels": sorted(self.selected_channels),
+            "ptz_channels": sorted(self.ptz_channels),
+            "system_info": self._cached_system_info or {},
+            "software_version": self._cached_software_version,
+            "hardware_version": self._cached_hardware_version,
+            "remote_devices": {
+                str(k): v for k, v in (self._cached_remote_devices or {}).items()
+            },
+            "raw_remote_devices": {
+                str(k): v for k, v in self.client._remote_devices.items()
+            },
+            "channel_signal_formats": {
+                str(k): v for k, v in self.client._channel_signal_formats.items()
+            },
+            "total_channels": self.client._total_channels,
+            "monitor_caps": self._cached_monitor_caps or [],
+            "video_input_caps": {
+                str(k): v for k, v in self.client._video_input_caps.items()
+            },
+            "motion_detect": {
+                str(k): v for k, v in self._cached_motion_detect.items()
+            },
+            "video_widget": {
+                str(k): v for k, v in self.client._video_widget.items()
+            },
+            "video_in_options": {
+                str(k): v for k, v in self.client._video_in_options.items()
+            },
+            "ptz_presets": {
+                str(ch): {str(pid): name for pid, name in presets.items()}
+                for ch, presets in self._cached_ptz_presets.items()
+            },
+        }
+        try:
+            await self._startup_store.async_save(payload)
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Could not save startup capability cache: %s", exc)
+
+    def _has_motion_feature(self, channels: list[int]) -> bool:
+        """Return True if any selected channel has the MOTION feature enabled."""
+        features_map: dict[str, list[str]] = self.config_entry.data.get(
+            CONF_FEATURES, {}
+        )
+        return any(
+            features_map.get(str(ch)) is None
+            or CameraFeature.MOTION in features_map.get(str(ch), [])
+            for ch in channels
+        )
+
+    def async_schedule_warmup(self) -> None:
+        """Schedule deferred background slow poll, firmware check, and cache revalidation."""
+        if self._warmup_task is not None and not self._warmup_task.done():
+            return
+        self._warmup_task = self.hass.async_create_background_task(
+            self._run_startup_warmup(),
+            name=f"{self.name}_startup_warmup",
+        )
+
+    async def _async_revalidate_cached_metadata(self, channels: list[int]) -> None:
+        """Refresh cached hardware metadata in background without wiping values on error."""
+        try:
+            sys_info = await self.client.get_system_info()
+            if isinstance(sys_info, dict) and sys_info:
+                self._cached_system_info = sys_info
+        except DVRAuthError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Background get_system_info error: %s", exc)
+
+        try:
+            sw = await self.client.get_software_version()
+            if isinstance(sw, str) and sw.strip() and sw.strip() != "Unknown":
+                self._cached_software_version = sw.strip()
+        except DVRAuthError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Background get_software_version error: %s", exc)
+
+        try:
+            hw = await self.client.get_hardware_version()
+            if hw:
+                self._cached_hardware_version = hw
+        except DVRAuthError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Background get_hardware_version error: %s", exc)
+
+        try:
+            titles = await self.client.get_channel_titles()
+            if isinstance(titles, dict) and titles:
+                cleaned = {str(ch): name for ch, name in titles.items()}
+                if cleaned != self.config_entry.data.get("channel_names", {}):
+                    self.hass.config_entries.async_update_entry(
+                        self.config_entry,
+                        data={**self.config_entry.data, "channel_names": cleaned},
+                    )
+        except DVRAuthError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Background get_channel_titles error: %s", exc)
+
+        try:
+            mcaps = await self.client.get_monitor_caps()
+            if isinstance(mcaps, list) and mcaps:
+                self._cached_monitor_caps = mcaps
+        except DVRAuthError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Background get_monitor_caps error: %s", exc)
+
+        try:
+            rdevs = await self.client.get_remote_devices(refresh=False)
+            if isinstance(rdevs, dict):
+                self._cached_remote_devices = rdevs
+        except DVRAuthError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Background get_remote_devices error: %s", exc)
+
+        try:
+            await self.client.async_discover_video_input_caps(channels)
+        except DVRAuthError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Background video input caps error: %s", exc)
+
+        if self.ptz_channels:
+            self._presets_loaded = False
+            await self.async_load_ptz_presets()
+
+    async def _run_startup_warmup(self) -> None:
+        """Populate deferred slow-poll diagnostics, firmware status, and revalidate hardware cache."""
+        try:
+            await asyncio.sleep(_STARTUP_WARMUP_DELAY)
+            self._last_slow_poll = 0.0
+            await self.async_refresh()
+            if self._needs_background_revalidation:
+                await self._async_revalidate_cached_metadata(self.selected_channels)
+                self._needs_background_revalidation = False
+                if self.data is not None:
+                    updated = dict(self.data)
+                    updated["system_info"] = self._cached_system_info or {}
+                    updated["software_version"] = self._cached_software_version
+                    updated["hardware_version"] = self._cached_hardware_version
+                    updated["remote_devices"] = self._cached_remote_devices or {}
+                    updated["monitor_caps"] = self._cached_monitor_caps or [1, 4, 8, 9, 16]
+                    updated["video_input_caps"] = self.client._video_input_caps
+                    updated["ptz_presets"] = self._cached_ptz_presets
+                    self.async_set_updated_data(updated)
+            await self.async_save_startup_cache()
+            self._warmup_completed = True
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Background startup warm-up error: %s", exc)
+
+    async def async_shutdown_tasks(self) -> None:
+        """Cancel pending background tasks cleanly on entry unload."""
+        for task in (
+            self._warmup_task,
+            self._refresh_video_color_task,
+            self._refresh_monitor_task,
+        ):
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+        self._warmup_task = None
+        self._refresh_video_color_task = None
+        self._refresh_monitor_task = None
 
     async def async_load_ptz_presets(self) -> None:
         """Fetch PTZ presets sequentially on startup or entry reconfiguration."""
@@ -276,6 +589,8 @@ class IntelbrasCoordinator(DataUpdateCoordinator[DVRRuntimeState]):
     async def _async_update_data(self) -> DVRRuntimeState:
         """Fetch fresh state from the DVR sequentially with minimal overhead."""
         channels = self.selected_channels
+        is_initial = self._initial_refresh_pending
+        self._initial_refresh_pending = False
 
         if self.client.auth_lockout_remaining > 0:
             return self._handle_auth_error(probed=False)
@@ -392,7 +707,7 @@ class IntelbrasCoordinator(DataUpdateCoordinator[DVRRuntimeState]):
                 except Exception as exc:  # noqa: BLE001
                     _LOGGER.debug("DVR getCaps discovery error: %s", exc)
 
-            if self._cached_user_permissions is None:
+            if not is_initial and self._cached_user_permissions is None:
                 try:
                     perms = await self.client.async_validate_user_permissions(channels)
                     if isinstance(perms, dict):
@@ -448,18 +763,27 @@ class IntelbrasCoordinator(DataUpdateCoordinator[DVRRuntimeState]):
                     _LOGGER.debug("DVR user permission check error: %s", exc)
 
             now = time.monotonic()
-            should_run_slow_poll = (
+            should_run_slow_poll = (not is_initial) and (
                 self._last_slow_poll == 0.0
                 or (now - self._last_slow_poll) >= SLOW_DIAGNOSTICS_INTERVAL
             )
-            should_check_firmware = (
-                now - self._last_firmware_check
-            ) >= FIRMWARE_CHECK_INTERVAL
+            should_check_firmware = (not is_initial) and (
+                (now - self._last_firmware_check) >= FIRMWARE_CHECK_INTERVAL
+            )
 
             t0 = time.monotonic()
-            batch_config = await self.client.get_batch_config(
-                channels, include_extended=should_run_slow_poll
+            # On cold boot without cached video_widget/video_in_options, fetch extended tables once so
+            # overlay switches and IP profile_mode selects are registered immediately.
+            include_extended = should_run_slow_poll or (
+                is_initial and not self._extended_seeded
             )
+            batch_config = await self.client.get_batch_config(
+                channels, include_extended=include_extended
+            )
+            if include_extended and (
+                self.client._video_widget or self.client._video_in_options
+            ):
+                self._extended_seeded = True
 
             monitor_mode: dict[str, Any] = {}
             try:
@@ -470,7 +794,7 @@ class IntelbrasCoordinator(DataUpdateCoordinator[DVRRuntimeState]):
                 _LOGGER.debug("DVR endpoint error (using default): %s", exc)
 
             active_users: list[dict[str, Any]] = []
-            if self.config_entry.data.get(CONF_MONITOR_USERS, True):
+            if not is_initial and self.config_entry.data.get(CONF_MONITOR_USERS, True):
                 try:
                     active_users = await self.client.get_active_users()
                 except DVRAuthError:
@@ -479,10 +803,27 @@ class IntelbrasCoordinator(DataUpdateCoordinator[DVRRuntimeState]):
                     _LOGGER.debug("DVR get_active_users error: %s", exc)
 
             system_time: str | None = None
-            try:
-                system_time = await self.client.get_system_time()
-            except Exception as exc:  # noqa: BLE001
-                _LOGGER.debug("DVR get_system_time error: %s", exc)
+            if not is_initial:
+                try:
+                    system_time = await self.client.get_system_time()
+                except Exception as exc:  # noqa: BLE001
+                    _LOGGER.debug("DVR get_system_time error: %s", exc)
+
+            # On cold boot (no cached motion_detect), seed MotionDetect once so number.py creates sensitivity/threshold sliders.
+            if (
+                is_initial
+                and not self._motion_detect_seeded
+                and self._has_motion_feature(channels)
+            ):
+                try:
+                    md = await self.client.get_motion_detect_config()
+                    if isinstance(md, dict) and md:
+                        self._cached_motion_detect = md
+                        self._motion_detect_seeded = True
+                except DVRAuthError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    _LOGGER.debug("DVR initial get_motion_detect_config error: %s", exc)
 
             storage_info: dict[str, Any] = self._cached_storage_info
             storage_diagnostics: dict[str, Any] = self._cached_storage_diagnostics
@@ -534,19 +875,12 @@ class IntelbrasCoordinator(DataUpdateCoordinator[DVRRuntimeState]):
                     except Exception as exc:  # noqa: BLE001
                         _LOGGER.debug("DVR get_cloud_status error: %s", exc)
 
-                features_map: dict[str, list[str]] = self.config_entry.data.get(
-                    CONF_FEATURES, {}
-                )
-                has_motion_feature = any(
-                    features_map.get(str(ch)) is None
-                    or CameraFeature.MOTION in features_map.get(str(ch), [])
-                    for ch in channels
-                )
-                if has_motion_feature:
+                if self._has_motion_feature(channels):
                     try:
                         md = await self.client.get_motion_detect_config()
                         if isinstance(md, dict) and md:
                             self._cached_motion_detect = md
+                            self._motion_detect_seeded = True
                     except DVRAuthError:
                         raise
                     except Exception as exc:  # noqa: BLE001
